@@ -1,0 +1,49 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EchoVault capsule persistence; application resources will be added in later batches.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedPattern: '[a-z][a-z0-9-]{0,31}'
+    Description: Environment suffix for the capsule table name.
+
+Resources:
+  CapsuleTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: echovault-capsules-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: capsuleId
+          AttributeType: S
+        - AttributeName: recipientId
+          AttributeType: S
+        - AttributeName: unlockDateTime
+          AttributeType: S
+      KeySchema:
+        - AttributeName: capsuleId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: recipientId-index
+          KeySchema:
+            - AttributeName: recipientId
+              KeyType: HASH
+            - AttributeName: unlockDateTime
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - title
+              - senderId
+              - status
+
+Outputs:
+  CapsuleTableName:
+    Description: Name of the capsule table.
+    Value:
+      Ref: CapsuleTable
+  RecipientIndexName:
+    Description: Index to use for recipient metadata queries in a later batch.
+    Value: recipientId-index
