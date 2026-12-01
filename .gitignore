@@ -1,0 +1,28 @@
+# Java / Maven build output
+target/
+*.class
+
+# IDE and operating-system files
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+.DS_Store
+*.swp
+*.swo
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.local
+.aws/
+credentials
+credentials.*
+*.pem
+*.key
+
+# Local logs
+*.log
