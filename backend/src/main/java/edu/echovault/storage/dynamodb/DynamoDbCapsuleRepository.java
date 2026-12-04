@@ -5,6 +5,8 @@ import edu.echovault.api.dto.CapsuleMetadata;
 import edu.echovault.model.CapsuleStatus;
 import edu.echovault.storage.CapsuleRepository;
 import edu.echovault.storage.CapsuleStorageException;
+import edu.echovault.storage.StorageFailureDetails;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.exception.SdkServiceException;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -132,7 +134,10 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
         Map<String, AttributeValue> continuation = Map.of();
         try {
             do {
-                var page = client.query(query.toBuilder().exclusiveStartKey(continuation).build());
+                // Explicit empty maps serialize as {}, which DynamoDB rejects as an invalid key.
+                var request = query.toBuilder();
+                if (!continuation.isEmpty()) request.exclusiveStartKey(continuation);
+                var page = client.query(request.build());
                 for (var item : page.items()) {
                     if (!recipientId.equals(storedText(item, "recipientId"))) {
                         throw invalidRecord();
@@ -211,6 +216,17 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
         }
         var safeCause = new RuntimeException(diagnostic);
         safeCause.setStackTrace(exception.getStackTrace());
-        return new CapsuleStorageException(reason, message, safeCause);
+        Throwable root = exception;
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+        while (seen.add(root) && root.getCause() != null && !seen.contains(root.getCause())) {
+            root = root.getCause();
+        }
+        var service = exception instanceof SdkServiceException value ? value : null;
+        var aws = exception instanceof AwsServiceException value ? value : null;
+        var details = new StorageFailureDetails(exception.getClass().getName(), root.getClass().getName(),
+                aws == null || aws.awsErrorDetails() == null ? null : aws.awsErrorDetails().errorCode(),
+                service == null ? null : service.statusCode(), service == null ? null : service.requestId(),
+                exception.retryable(), service == null ? null : service.isRetryableException(), exception.numAttempts());
+        return new CapsuleStorageException(reason, message, safeCause, details);
     }
 }

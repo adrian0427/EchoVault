@@ -9,15 +9,25 @@ public final class CapsuleStorageException extends RuntimeException {
     }
 
     private final Reason reason;
+    private final StorageFailureDetails details;
 
     public CapsuleStorageException(Reason reason, String message) {
-        super(message);
-        this.reason = reason;
+        this(reason, message, null, null);
     }
 
     public CapsuleStorageException(Reason reason, String message, Throwable safeCause) {
+        this(reason, message, safeCause, null);
+    }
+
+    public CapsuleStorageException(Reason reason, String message, Throwable safeCause,
+                                   StorageFailureDetails details) {
         super(message, safeCause);
         this.reason = reason;
+        this.details = details;
+    }
+
+    public StorageFailureDetails details() {
+        return details;
     }
 
     public Reason reason() {

@@ -48,6 +48,7 @@ public final class ListCapsulesHandler implements
         } catch (CapsuleValidationException exception) {
             return responses.error(400, "VALIDATION_ERROR", exception.getMessage());
         } catch (CapsuleStorageException exception) {
+            StorageFailureLogger.log(context, "Query", exception);
             return responses.storageFailure(exception);
         } catch (RuntimeException exception) {
             return responses.internalError();

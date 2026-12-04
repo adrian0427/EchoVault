@@ -71,6 +71,7 @@ public final class CreateCapsuleHandler implements
         } catch (CapsuleValidationException exception) {
             return responses.error(400, "VALIDATION_ERROR", exception.getMessage());
         } catch (CapsuleStorageException exception) {
+            StorageFailureLogger.log(context, "PutItem", exception);
             return responses.storageFailure(exception);
         } catch (RuntimeException exception) {
             return responses.internalError();
