@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: EchoVault Sprint 1 capsule persistence and creation API.
+Description: EchoVault Sprint 1 capsule persistence, creation, and metadata API.
 
 Parameters:
   Environment:
@@ -24,7 +24,7 @@ Resources:
       Cors:
         AllowOrigin:
           Fn::Sub: "'${AllowedFrontendOrigin}'"
-        AllowMethods: "'POST,OPTIONS'"
+        AllowMethods: "'GET,POST,OPTIONS'"
         AllowHeaders: "'Content-Type,X-Demo-User'"
       GatewayResponses:
         DEFAULT_4XX:
@@ -32,7 +32,7 @@ Resources:
             Headers:
               Access-Control-Allow-Origin:
                 Fn::Sub: "'${AllowedFrontendOrigin}'"
-              Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
               Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
           ResponseTemplates:
             application/json: '{"code":"GATEWAY_REQUEST_ERROR","message":"Request could not be accepted."}'
@@ -41,7 +41,7 @@ Resources:
             Headers:
               Access-Control-Allow-Origin:
                 Fn::Sub: "'${AllowedFrontendOrigin}'"
-              Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
               Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
           ResponseTemplates:
             application/json: '{"code":"GATEWAY_ERROR","message":"Request could not be processed."}'
@@ -78,6 +78,38 @@ Resources:
             Path: /api/capsules
             Method: post
 
+  ListCapsulesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.ListCapsulesHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          RECIPIENT_INDEX_NAME: recipientId-index
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      # SAM also supplies basic Lambda logging permissions for the generated role.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                Fn::Sub: '${CapsuleTable.Arn}/index/recipientId-index'
+      Events:
+        ListCapsules:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/capsules
+            Method: get
+
   CapsuleTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -109,6 +141,10 @@ Resources:
               - status
 
 Outputs:
+  ListCapsulesFunctionName:
+    Description: Recipient metadata listing Lambda function name.
+    Value:
+      Ref: ListCapsulesFunction
   CapsuleCreationEndpoint:
     Description: POST endpoint; usable only after an authorized deployment.
     Value:
@@ -122,5 +158,5 @@ Outputs:
     Value:
       Ref: CapsuleTable
   RecipientIndexName:
-    Description: Index to use for recipient metadata queries in a later batch.
+    Description: Index used for recipient metadata queries.
     Value: recipientId-index

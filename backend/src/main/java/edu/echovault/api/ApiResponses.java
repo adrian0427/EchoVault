@@ -2,6 +2,7 @@ package edu.echovault.api;
 
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import edu.echovault.storage.CapsuleStorageException;
 
 import java.util.Map;
 import java.util.Objects;
@@ -13,7 +14,7 @@ public final class ApiResponses {
     public ApiResponses(String allowedOrigin) {
         headers = Map.of("Content-Type", "application/json; charset=utf-8",
                 "Access-Control-Allow-Origin", Objects.requireNonNull(allowedOrigin),
-                "Access-Control-Allow-Methods", "POST,OPTIONS",
+                "Access-Control-Allow-Methods", "GET,POST,OPTIONS",
                 "Access-Control-Allow-Headers", "Content-Type,X-Demo-User",
                 "Cache-Control", "no-store");
     }
@@ -28,6 +29,21 @@ public final class ApiResponses {
 
     public APIGatewayProxyResponseEvent error(int status, String code, String safeMessage) {
         return json(status, Map.of("code", code, "message", safeMessage));
+    }
+
+    public APIGatewayProxyResponseEvent invalidDemoUser() {
+        return error(400, "INVALID_DEMO_USER", "Select exactly one valid demo user using X-Demo-User.");
+    }
+
+    public APIGatewayProxyResponseEvent storageFailure(CapsuleStorageException exception) {
+        if (exception.reason() == CapsuleStorageException.Reason.DEPENDENCY_FAILURE) {
+            return error(503, "STORAGE_UNAVAILABLE", "Capsule storage is temporarily unavailable.");
+        }
+        return internalError();
+    }
+
+    public APIGatewayProxyResponseEvent internalError() {
+        return error(500, "INTERNAL_ERROR", "Could not process request.");
     }
 
     private APIGatewayProxyResponseEvent response(int status, String body) {

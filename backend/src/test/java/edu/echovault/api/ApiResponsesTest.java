@@ -17,7 +17,7 @@ class ApiResponsesTest {
                 JsonSupport.MAPPER.readValue(response.getBody(), Map.class));
         assertEquals("https://frontend.example", response.getHeaders().get("Access-Control-Allow-Origin"));
         assertEquals("no-store", response.getHeaders().get("Cache-Control"));
-        assertEquals("POST,OPTIONS", response.getHeaders().get("Access-Control-Allow-Methods"));
+        assertEquals("GET,POST,OPTIONS", response.getHeaders().get("Access-Control-Allow-Methods"));
         assertEquals("Content-Type,X-Demo-User", response.getHeaders().get("Access-Control-Allow-Headers"));
         assertFalse(response.getIsBase64Encoded());
     }

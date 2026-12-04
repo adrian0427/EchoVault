@@ -1,7 +1,9 @@
 package edu.echovault.storage;
 
 import edu.echovault.model.Capsule;
+import edu.echovault.api.dto.CapsuleMetadata;
 
+import java.util.List;
 import java.util.Optional;
 
 /** Persistence boundary; implementations must not log capsules or their messages. */
@@ -24,4 +26,15 @@ public interface CapsuleRepository {
      * @throws CapsuleStorageException if the stored record is malformed or storage fails
      */
     Optional<Capsule> findById(String capsuleId);
+
+    /**
+     * Retrieves only this recipient's public metadata, ordered by ascending unlock time.
+     * Consumes all storage pages; returns an empty list when no capsules exist.
+     * Never fetches full records or private messages. Does not authorize the caller.
+     *
+     * @throws IllegalArgumentException if recipientId is missing/blank
+     * @throws CapsuleStorageException if storage fails or projected data is invalid,
+     *         including any returned recipient that differs from the requested one
+     */
+    List<CapsuleMetadata> findMetadataByRecipient(String recipientId);
 }

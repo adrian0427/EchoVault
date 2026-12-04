@@ -51,7 +51,7 @@ public final class CreateCapsuleHandler implements
         try {
             senderId = users.resolve(event.getHeaders(), event.getMultiValueHeaders());
         } catch (IllegalArgumentException exception) {
-            return responses.error(400, "INVALID_DEMO_USER", "Select exactly one valid demo user using X-Demo-User.");
+            return responses.invalidDemoUser();
         }
         if (Boolean.TRUE.equals(event.getIsBase64Encoded())) {
             return responses.error(400, "UNSUPPORTED_ENCODING", "Base64-encoded request bodies are not supported.");
@@ -71,12 +71,9 @@ public final class CreateCapsuleHandler implements
         } catch (CapsuleValidationException exception) {
             return responses.error(400, "VALIDATION_ERROR", exception.getMessage());
         } catch (CapsuleStorageException exception) {
-            if (exception.reason() == CapsuleStorageException.Reason.DEPENDENCY_FAILURE) {
-                return responses.error(503, "STORAGE_UNAVAILABLE", "Capsule storage is temporarily unavailable.");
-            }
-            return internalError();
+            return responses.storageFailure(exception);
         } catch (RuntimeException exception) {
-            return internalError();
+            return responses.internalError();
         }
     }
 
@@ -88,7 +85,4 @@ public final class CreateCapsuleHandler implements
         return responses.error(400, "INVALID_JSON", "Provide one JSON object with the supported string fields.");
     }
 
-    private APIGatewayProxyResponseEvent internalError() {
-        return responses.error(500, "INTERNAL_ERROR", "Could not process request.");
-    }
 }

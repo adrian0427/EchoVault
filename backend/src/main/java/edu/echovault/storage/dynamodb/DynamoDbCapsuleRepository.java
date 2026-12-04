@@ -1,6 +1,7 @@
 package edu.echovault.storage.dynamodb;
 
 import edu.echovault.model.Capsule;
+import edu.echovault.api.dto.CapsuleMetadata;
 import edu.echovault.model.CapsuleStatus;
 import edu.echovault.storage.CapsuleRepository;
 import edu.echovault.storage.CapsuleStorageException;
@@ -11,12 +12,15 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -32,10 +36,17 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
 
     private final DynamoDbClient client;
     private final String tableName;
+    private final String recipientIndexName;
 
+    /** Creation/by-ID use remains valid without listing-specific configuration. */
     public DynamoDbCapsuleRepository(DynamoDbClient client, String tableName) {
+        this(client, tableName, null);
+    }
+
+    public DynamoDbCapsuleRepository(DynamoDbClient client, String tableName, String recipientIndexName) {
         this.client = Objects.requireNonNull(client, "client is required");
         this.tableName = requireText(tableName, "tableName");
+        this.recipientIndexName = recipientIndexName == null ? null : requireText(recipientIndexName, "recipientIndexName");
     }
 
     @Override
@@ -100,6 +111,49 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
                     CapsuleStatus.valueOf(storedText(item, "status"))));
         } catch (DateTimeException | IllegalArgumentException exception) {
             // Parsing exceptions include stored values; deliberately do not retain them.
+            throw invalidRecord();
+        }
+    }
+
+    @Override
+    public List<CapsuleMetadata> findMetadataByRecipient(String recipientId) {
+        requireText(recipientId, "recipientId");
+        if (recipientIndexName == null) {
+            throw new IllegalStateException("Recipient index configuration is missing");
+        }
+        var query = QueryRequest.builder().tableName(tableName).indexName(recipientIndexName)
+                .keyConditionExpression("#recipient = :recipientId")
+                .expressionAttributeValues(Map.of(":recipientId", text(recipientId, "recipientId")))
+                .expressionAttributeNames(Map.of("#recipient", "recipientId", "#id", "capsuleId",
+                        "#title", "title", "#sender", "senderId", "#unlock", "unlockDateTime", "#status", "status"))
+                .projectionExpression("#id, #title, #sender, #unlock, #status, #recipient")
+                .scanIndexForward(true).consistentRead(false).build();
+        List<CapsuleMetadata> metadata = new ArrayList<>();
+        Map<String, AttributeValue> continuation = Map.of();
+        try {
+            do {
+                var page = client.query(query.toBuilder().exclusiveStartKey(continuation).build());
+                for (var item : page.items()) {
+                    if (!recipientId.equals(storedText(item, "recipientId"))) {
+                        throw invalidRecord();
+                    }
+                    metadata.add(metadata(item));
+                }
+                // An empty page can still have a continuation key: do not stop early.
+                continuation = page.lastEvaluatedKey();
+            } while (!continuation.isEmpty());
+        } catch (SdkException exception) {
+            throw sdkFailure(DEPENDENCY_FAILURE, "Could not retrieve capsule metadata", exception);
+        }
+        return List.copyOf(metadata);
+    }
+
+    private static CapsuleMetadata metadata(Map<String, AttributeValue> item) {
+        try {
+            return new CapsuleMetadata(storedText(item, "capsuleId"), storedText(item, "title"),
+                    storedText(item, "senderId"), parseTimestamp(storedText(item, "unlockDateTime")).toString(),
+                    CapsuleStatus.valueOf(storedText(item, "status")));
+        } catch (DateTimeException | IllegalArgumentException exception) {
             throw invalidRecord();
         }
     }
