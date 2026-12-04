@@ -1,0 +1,240 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: EchoVault Sprint 1 capsule persistence, creation, and metadata API.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedPattern: '[a-z][a-z0-9-]{0,31}'
+    Description: Environment suffix for the capsule table name.
+  AllowedFrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    AllowedPattern: 'https?://[A-Za-z0-9.-]+(:[0-9]+)?'
+    Description: Single frontend origin without a trailing slash; CORS is not authentication.
+  AllowedSourceCidrs:
+    Type: CommaDelimitedList
+    AllowedPattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/(3[0-2]|[12][0-9]|[1-9])|[0-9A-Fa-f:]+/(12[0-8]|1[01][0-9]|[1-9][0-9]?)'
+    ConstraintDescription: Supply approved IPv4/IPv6 CIDRs; empty values and /0 networks are forbidden.
+    Description: Required approved source networks; no default. Use narrow ranges and verify each CIDR before deployment.
+  PerFunctionReservedConcurrency:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1, 2]
+    Description: Zero omits reservation (not Lambda reserved concurrency zero). Enable only after checking account quota headroom.
+
+Conditions:
+  UseReservedConcurrency:
+    Fn::Not:
+      - Fn::Equals: [{Ref: PerFunctionReservedConcurrency}, 0]
+
+Resources:
+  CapsuleApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName:
+        Ref: Environment
+      EndpointConfiguration:
+        Type: REGIONAL
+        IpAddressType: dualstack
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+          DataTraceEnabled: false
+      Auth:
+        ResourcePolicy:
+          CustomStatements:
+            - Effect: Allow
+              Principal: '*'
+              Action: execute-api:Invoke
+              Resource: execute-api:/*
+              Condition:
+                IpAddress:
+                  aws:SourceIp:
+                    Ref: AllowedSourceCidrs
+            - Effect: Deny
+              Principal: '*'
+              Action: execute-api:Invoke
+              Resource: execute-api:/*
+              Condition:
+                NotIpAddress:
+                  aws:SourceIp:
+                    Ref: AllowedSourceCidrs
+      Cors:
+        AllowOrigin:
+          Fn::Sub: "'${AllowedFrontendOrigin}'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Demo-User'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin:
+                Fn::Sub: "'${AllowedFrontendOrigin}'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
+          ResponseTemplates:
+            application/json: '{"code":"GATEWAY_REQUEST_ERROR","message":"Request could not be accepted."}'
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin:
+                Fn::Sub: "'${AllowedFrontendOrigin}'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
+          ResponseTemplates:
+            application/json: '{"code":"GATEWAY_ERROR","message":"Request could not be processed."}'
+
+  CreateCapsuleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.CreateCapsuleHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: CreateCapsuleLogGroup
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      # SAM's generated execution role also includes AWSLambdaBasicExecutionRole
+      # for Lambda logging. This inline policy grants only the required table write.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                Fn::GetAtt: [CapsuleTable, Arn]
+      Events:
+        CreateCapsule:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/capsules
+            Method: post
+
+  ListCapsulesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.ListCapsulesHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: ListCapsulesLogGroup
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          RECIPIENT_INDEX_NAME: recipientId-index
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      # SAM also supplies basic Lambda logging permissions for the generated role.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                Fn::Sub: '${CapsuleTable.Arn}/index/recipientId-index'
+      Events:
+        ListCapsules:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/capsules
+            Method: get
+
+  CreateCapsuleLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/create
+      RetentionInDays: 7
+
+  ListCapsulesLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/list
+      RetentionInDays: 7
+
+  CapsuleTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: echovault-capsules-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: capsuleId
+          AttributeType: S
+        - AttributeName: recipientId
+          AttributeType: S
+        - AttributeName: unlockDateTime
+          AttributeType: S
+      KeySchema:
+        - AttributeName: capsuleId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: recipientId-index
+          KeySchema:
+            - AttributeName: recipientId
+              KeyType: HASH
+            - AttributeName: unlockDateTime
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - title
+              - senderId
+              - status
+
+Outputs:
+  CreateCapsuleLogGroupName:
+    Description: Stack-managed creation logs; seven-day retention, deleted with stack.
+    Value:
+      Ref: CreateCapsuleLogGroup
+  ListCapsulesLogGroupName:
+    Description: Stack-managed listing logs; seven-day retention, deleted with stack.
+    Value:
+      Ref: ListCapsulesLogGroup
+  ListCapsulesFunctionName:
+    Description: Recipient metadata listing Lambda function name.
+    Value:
+      Ref: ListCapsulesFunction
+  CapsuleCreationEndpoint:
+    Description: POST endpoint; usable only after an authorized deployment.
+    Value:
+      Fn::Sub: https://${CapsuleApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/api/capsules
+  CreateCapsuleFunctionName:
+    Description: Capsule creation Lambda function name.
+    Value:
+      Ref: CreateCapsuleFunction
+  CapsuleTableName:
+    Description: Name of the capsule table.
+    Value:
+      Ref: CapsuleTable
+  RecipientIndexName:
+    Description: Index used for recipient metadata queries.
+    Value: recipientId-index

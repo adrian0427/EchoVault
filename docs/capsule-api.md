@@ -1,0 +1,326 @@
+# EchoVault capsule API
+
+Sprint 1 creation and recipient metadata listing are deployed in AWS `us-east-2` and
+passed Batch 5B live backend verification at commit `b1bb9c2`. Deployment evidence,
+safeguards, repeat-verification procedures, and cleanup proposals are documented in
+[the deployment runbook](deployment-runbook.md).
+
+## Deployment verification summary
+
+Batch 5B verified CloudFormation stack `echovault-dev` in `UPDATE_COMPLETE`, both Java 21
+Lambda functions, and the active `echovault-capsules-dev` table and `recipientId-index` GSI.
+Live POST returned HTTP 201 with a UUID v4 and `PENDING`; all eight persisted attributes
+matched. GET returned HTTP 200 with the exact metadata fields, recipient isolation,
+empty-list behavior, and private message exclusion. Invalid requests and HTTP-level
+GET/POST CORS preflights passed. Seven-day log retention was verified; observed logs
+contained no synthetic private message. Latest existing automated test reports show
+**293 passing tests, zero failures/errors/skips**; tests were not rerun for this cleanup.
+
+The initial empty `ExclusiveStartKey` serialization defect was corrected and regression
+tested before redeployment. Browser integration and unapproved-network denial remain
+untested; demo identities are not authenticated users, GSI reads remain eventually
+consistent, and billing/MFA settings were not independently verified during Batch 5B.
+One synthetic smoke-test capsule remains in DynamoDB. See the
+[detailed verification record](deployment-runbook.md#batch-5b-live-verification-record).
+
+## Frontend integration configuration
+
+API base URL: `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`
+
+Both methods use:
+`https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules`
+
+Developer B should introduce this Vite configuration when implementing the live adapter:
+
+```dotenv
+VITE_API_BASE_URL=https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev
+```
+
+The current `frontend/src/api/capsuleApi.ts` still calls the mock API and does not read
+this variable; setting it alone does not enable live integration. The adapter should
+append `/api/capsules`, send `X-Demo-User: user1` or `user2`, and use JSON Content-Type
+for POST. The header selects the sender for POST and the recipient for GET. The recipient
+in the creation body is a separate selection. No AWS credentials, cookies, or browser
+credential mode are required. Handle non-2xx `{code, message}` responses and network
+failures; do not automatically retry POST after an uncertain outcome.
+
+Serve the frontend at exactly `http://localhost:5173` from an approved network.
+`http://127.0.0.1:5173` or another port is a different origin. The existing conversion
+from `datetime-local` to `toISOString()` is compatible. Browser integration has not
+been performed; frontend files were not changed during backend verification.
+
+## Create a capsule
+
+`POST /api/capsules`
+
+Required headers:
+
+- `Content-Type: application/json` (media type is case-insensitive; charset parameters are accepted).
+- `X-Demo-User: user1` or `X-Demo-User: user2`.
+
+Header names are case-insensitive. Values must select exactly one demo user. Missing,
+empty, multiple, comma-separated, or conflicting values are rejected. Matching copies
+in API Gateway's single-value and multi-value header maps are accepted.
+
+**The demo header is an account selector, not authentication. Any caller can impersonate
+either demo user. CORS does not prevent this. Use synthetic demonstration messages.**
+
+Request:
+
+```json
+{
+  "title": "For the future",
+  "message": "A synthetic demonstration message.",
+  "recipient": "user2",
+  "unlockDateTime": "2099-01-01T12:00:00.123456789Z"
+}
+```
+
+Only these four fields are supported. Non-null field values must be JSON strings;
+numbers, booleans, arrays, and objects are not coerced into strings. Unknown fields,
+duplicate JSON properties, additional trailing JSON, and non-object bodies are rejected.
+Base64-encoded bodies are explicitly unsupported and return HTTP 400.
+
+### Validation and server-owned fields
+
+- Title is required, nonblank, and at most 200 UTF-16 code units.
+- Message is required, nonblank, and at most 10,000 UTF-16 code units.
+- Recipient must be exactly `user1` or `user2`; self-addressed capsules are allowed.
+- Unlock time is required and must be a valid ISO-8601 timestamp with `Z` or an explicit
+  offset. It must be strictly later than the server time, including nanosecond boundaries.
+- The normalized UTC year must be between 0000 and 9999, inclusive. An offset that
+  crosses these UTC boundaries is rejected even if its local year appears supported.
+- Text is preserved as submitted; the frontend currently trims title and message.
+
+The server generates a UUID, resolves the sender exclusively from `X-Demo-User`, and
+captures one server time for validation and `createdAt`. Clients cannot provide an ID,
+sender, creation timestamp, or status in the body. New capsules always use `PENDING`.
+
+Offsets are normalized to UTC without losing nanoseconds. DynamoDB timestamps use nine
+fractional digits for chronological string sorting. Public response timestamps use
+`Instant.toString()` and may have a different number of fractional digits while
+representing exactly the same instant.
+
+### Success
+
+HTTP **201**, returned only after persistence succeeds:
+
+```json
+{
+  "id": "4ce37bf6-8eb0-4b4b-a04a-127368b97b66",
+  "title": "For the future",
+  "recipient": "user2",
+  "unlockDateTime": "2099-01-01T12:00:00.123456789Z",
+  "status": "PENDING"
+}
+```
+
+The response contains exactly these five fields. It never includes the private message,
+sender ID, creation time, or full stored record. Messages and request bodies are not
+logged. Diagnostic model/request output redacts the message. Time passing does not
+change `PENDING`; scheduling and unlocking are outside this batch.
+
+### Errors
+
+Application errors use this shape:
+
+```json
+{"code":"VALIDATION_ERROR","message":"title is required and cannot be blank"}
+```
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_JSON` | Missing, malformed, incorrectly typed, duplicate, or unsupported JSON fields |
+| 400 | `INVALID_DEMO_USER` | Missing, invalid, or ambiguous demo-user header |
+| 400 | `VALIDATION_ERROR` | Invalid required fields, recipient, or timestamp |
+| 400 | `UNSUPPORTED_ENCODING` | Base64 body is unsupported |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Content-Type is missing, ambiguous, or not application/json |
+| 503 | `STORAGE_UNAVAILABLE` | Storage dependency failed |
+| 500 | `INTERNAL_ERROR` | Internal/configuration failure, invalid storage record, or generated UUID collision |
+
+For requests with multiple problems, content type is checked before demo identity,
+encoding, JSON parsing, and business validation. Errors contain no submitted values,
+private message contents, raw AWS details, or stack traces.
+
+API Gateway-generated failures have `GATEWAY_REQUEST_ERROR` or `GATEWAY_ERROR` codes.
+Their HTTP statuses are controlled by API Gateway and may include statuses outside
+the application table, such as throttling responses.
+
+All application responses include JSON Content-Type, `Cache-Control: no-store`, and
+CORS headers for the configured frontend origin. SAM defines OPTIONS preflight and
+CORS on default API Gateway 4xx/5xx responses. No browser credentials are required.
+
+Conditional writes prevent overwriting existing IDs. A generated UUID collision returns
+a safe 500 error. There is no client idempotency key: retrying after an uncertain network
+outcome can create another capsule. A 503 does not guarantee a write never reached AWS.
+
+### Example
+
+For a separately authorized creation test, choose a future timestamp. This creates
+another record; the Batch 5B synthetic record has already been created.
+
+```sh
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
+  -H 'Content-Type: application/json; charset=utf-8' \
+  -H 'X-Demo-User: user1' \
+  --data '{"title":"Demo capsule","message":"Synthetic message only.","recipient":"user2","unlockDateTime":"2099-01-01T12:00:00Z"}'
+```
+
+## List recipient capsule metadata
+
+`GET /api/capsules`
+
+Required header: `X-Demo-User: user1` or `X-Demo-User: user2`. The same case-insensitive
+header-name and ambiguity rules as creation apply. A bodyless GET needs no Content-Type.
+The resolved user is the recipient being queried. Query parameters and request bodies
+are ignored and cannot override that identity. This remains an impersonable demonstration
+selector, not authentication; use synthetic data.
+
+HTTP **200** returns a JSON array with exactly five fields per record:
+
+```json
+[
+  {
+    "id": "capsule-uuid",
+    "title": "Graduation Letter",
+    "sender": "user1",
+    "unlockDateTime": "2099-06-15T18:00:00Z",
+    "status": "PENDING"
+  }
+]
+```
+
+When no capsules exist, HTTP **200** returns `[]`, never null. `sender` is the stable
+demo-user identifier. Supported stored statuses are `PENDING`, `LOCKED`, and `UNLOCKED`.
+Listing preserves the stored status even when the unlock time has passed. No automatic
+unlocking or status transitions are implemented.
+
+The response never includes `message`, `recipientId`, `createdAt`, or other internal
+fields, regardless of status. It cannot be used to retrieve an unlocked message's contents.
+Timestamps are normalized UTC ISO-8601 strings preserving nanosecond precision, with
+the same public formatting as creation responses.
+
+The repository queries the configured recipient GSI with an equality partition-key
+condition. It requests only the projected metadata and recipient ID, verifies the
+returned recipient before mapping, and never scans, fetches full records, or requests
+private messages. Unexpected recipient mismatches or malformed projected data fail
+the whole request with a safe 500 response rather than returning partial/foreign data.
+
+Results are ordered by ascending unlock time using the GSI's fixed-width UTC timestamp
+sort key. Ordering between identical unlock times is unspecified. All DynamoDB pages,
+including empty pages with continuation keys, are consumed before responding. This
+demo API returns one complete array; it has no public pagination cursor and is intended
+for small datasets. Larger workloads will need bounded API pagination and payload limits.
+
+GSI reads are eventually consistent. A newly created capsule can briefly be absent from
+listing even after a successful 201 creation response. Listing does not request strong
+consistency or fall back to table scans. During Batch 5B, the synthetic capsule appeared
+on the first post-creation listing poll; this is not a propagation-time guarantee.
+
+Errors reuse the existing two-field JSON error contract and safe messages:
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_DEMO_USER` | Missing, invalid, repeated, or ambiguous demo identity |
+| 400 | `VALIDATION_ERROR` | Invalid resolved recipient identity |
+| 503 | `STORAGE_UNAVAILABLE` | Capsule storage is temporarily unavailable |
+| 500 | `INTERNAL_ERROR` | Invalid projected data, missing configuration, or unexpected failure |
+
+```json
+{"code":"STORAGE_UNAVAILABLE","message":"Capsule storage is temporarily unavailable."}
+```
+
+Both success and error responses include the configured CORS origin and
+`Cache-Control: no-store`. CORS supports GET, POST, and OPTIONS, with Content-Type and
+X-Demo-User headers. API Gateway errors retain the documented default Gateway codes.
+
+Read-only example requests from an approved network:
+
+```sh
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
+  -H 'X-Demo-User: user2'
+
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
+  -H 'X-Demo-User: user1'
+```
+
+## Testing and packaging
+
+From `backend/`, with JDK 21 and Maven:
+
+```sh
+mvn clean test
+mvn clean verify
+```
+
+Tests use fixed clocks, mocked repositories/SDK clients, and real SDK serialization
+intercepted before network transmission with dummy credentials. They need no active AWS
+credentials, Docker, or AWS network access. Maven may need network access to download
+dependencies. `verify` produces the shaded Lambda artifact:
+
+`backend/target/echovault-backend.jar`
+
+The JAR includes runtime dependencies and merges service-loader resources. The
+`original-echovault-backend.jar` file is the unshaded build artifact; do not deploy it.
+Java Time JSON support is unnecessary because public timestamp fields are strings.
+
+The latest existing Surefire reports contain 293 passing tests: the original 283 plus
+two SDK serialization regression tests and eight storage diagnostic/privacy cases.
+`DynamoDbQuerySerializationTest` verifies omission of the first-page starting key and
+shows that an explicitly empty map serializes as `{}`. DynamoDB rejects that empty key;
+the repository now supplies `ExclusiveStartKey` only for nonempty continuation keys.
+Existing pagination tests cover subsequent pages, including empty intermediate pages.
+`StorageFailureLoggingTest` covers both handlers, safe metadata, client/service failures,
+and logger failure. These tests do not establish live AWS availability.
+
+## Deployment configuration and verified status
+
+`infra/template.yaml` is an AWS SAM template. Its CodeUri points to the prebuilt shaded
+JAR for both functions, relative to the template. Run Maven verification before any later packaging or
+deployment. No SAM source build is required for this prebuilt-artifact configuration.
+
+- `Environment`: defaults to `dev`; controls table suffix and API stage.
+- `AllowedFrontendOrigin`: defaults to `http://localhost:5173`; set the actual origin
+  without a trailing slash.
+- `AllowedSourceCidrs`: required approved IPv4/IPv6 CIDR list, without a public default.
+  Both actual calls and OPTIONS must originate on an approved network. This restriction
+  supplements the demo selector and does not authenticate a user.
+- `PerFunctionReservedConcurrency`: defaults to zero, which omits reservation. The
+  observed development account quota cannot support positive reservations.
+- Lambda runtime: Java 21; handlers:
+  `edu.echovault.api.CreateCapsuleHandler::handleRequest` and
+  `edu.echovault.api.ListCapsulesHandler::handleRequest`.
+- `CAPSULE_TABLE_NAME`: supplied to Lambda from the table reference; required.
+- `RECIPIENT_INDEX_NAME`: supplied to the listing Lambda as `recipientId-index`; required
+  only for listing. Missing listing configuration does not block creation wiring.
+- `ALLOWED_FRONTEND_ORIGIN`: supplied from the origin parameter. Direct handler use
+  falls back to the local development origin when this variable is absent.
+- Credentials and region come from the AWS SDK default provider chains. Lambda uses
+  its execution role and AWS-provided region; no credentials belong in source files.
+- The creation role permits only DynamoDB `PutItem` on this table, plus basic Lambda
+  logging permissions supplied by SAM. It cannot read, query, or scan capsules.
+- The listing role permits only DynamoDB `Query` on this table's exact recipient index
+  ARN, plus basic Lambda logging permissions. It cannot PutItem, GetItem, or Scan.
+- Both routes share one REST API, origin configuration, and deployment JAR. Outputs
+  identify both Lambda functions; `CapsuleCreationEndpoint` is the URL for both methods.
+- Both functions use stack-managed log groups with seven-day retention and log-group
+  outputs. API methods have best-effort 5 requests/second, burst 10 throttling.
+
+Batch 5B verified deployed routing, successful Lambda writes and queries, persistence,
+recipient filtering, GSI propagation for the test record, and HTTP-level CORS on success,
+errors, and preflight. Database failure responses and conditional-write behavior are
+covered by automated tests; failures and UUID collisions were not induced in this live run.
+Browser integration and denial from an unapproved network remain pending. Billing and
+MFA settings were not independently verified during Batch 5B.
+
+Storage failures use Lambda's built-in logger for sanitized structured metadata,
+including operation, Lambda request ID, exception/root-cause classes, and available AWS
+error/status/request ID and retry metadata. Arbitrary exception messages, request bodies,
+items, credentials, and private contents are excluded. Three delayed searches and normal
+log review found no synthetic private contents during the Batch 5B observation window.
+No storage failure occurred in that successful run, so no live failure diagnostic was
+generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
+
+Individual message retrieval, unlocking, scheduling, SQS, and notifications remain outside
+this implementation. The retained synthetic capsule is identified in the runbook; cleanup
+requires separate authorization.
