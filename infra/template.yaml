@@ -1,5 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: EchoVault capsule persistence; application resources will be added in later batches.
+Transform: AWS::Serverless-2016-10-31
+Description: EchoVault Sprint 1 capsule persistence and creation API.
 
 Parameters:
   Environment:
@@ -7,8 +8,76 @@ Parameters:
     Default: dev
     AllowedPattern: '[a-z][a-z0-9-]{0,31}'
     Description: Environment suffix for the capsule table name.
+  AllowedFrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    AllowedPattern: 'https?://[A-Za-z0-9.-]+(:[0-9]+)?'
+    Description: Single frontend origin without a trailing slash; CORS is not authentication.
 
 Resources:
+  CapsuleApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName:
+        Ref: Environment
+      EndpointConfiguration: REGIONAL
+      Cors:
+        AllowOrigin:
+          Fn::Sub: "'${AllowedFrontendOrigin}'"
+        AllowMethods: "'POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Demo-User'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin:
+                Fn::Sub: "'${AllowedFrontendOrigin}'"
+              Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
+          ResponseTemplates:
+            application/json: '{"code":"GATEWAY_REQUEST_ERROR","message":"Request could not be accepted."}'
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin:
+                Fn::Sub: "'${AllowedFrontendOrigin}'"
+              Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              Access-Control-Allow-Headers: "'Content-Type,X-Demo-User'"
+          ResponseTemplates:
+            application/json: '{"code":"GATEWAY_ERROR","message":"Request could not be processed."}'
+
+  CreateCapsuleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.CreateCapsuleHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      # SAM's generated execution role also includes AWSLambdaBasicExecutionRole
+      # for Lambda logging. This inline policy grants only the required table write.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                Fn::GetAtt: [CapsuleTable, Arn]
+      Events:
+        CreateCapsule:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/capsules
+            Method: post
+
   CapsuleTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -40,6 +109,14 @@ Resources:
               - status
 
 Outputs:
+  CapsuleCreationEndpoint:
+    Description: POST endpoint; usable only after an authorized deployment.
+    Value:
+      Fn::Sub: https://${CapsuleApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/api/capsules
+  CreateCapsuleFunctionName:
+    Description: Capsule creation Lambda function name.
+    Value:
+      Ref: CreateCapsuleFunction
   CapsuleTableName:
     Description: Name of the capsule table.
     Value:

@@ -170,6 +170,30 @@ class CapsuleCreationValidatorTest {
         assertThrows(NullPointerException.class, () -> new CapsuleCreationValidator(null));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"-0001-12-31T23:59:59Z", "+10000-01-01T00:00:00Z",
+            "0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"})
+    void rejectsUnsupportedYearsAfterUtcNormalization(String timestamp) {
+        var exception = assertThrows(CapsuleValidationException.class,
+                () -> validator.validate(withTimestamp(timestamp), "user1"));
+        assertTrue(exception.getMessage().contains("UTC year"));
+        assertNull(exception.getCause());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9999-12-31T23:59:59.999999999Z", "+10000-01-01T00:30:00+01:00"})
+    void acceptsTimestampsWithinRangeAfterNormalizationWithoutTruncation(String timestamp) {
+        assertEquals(java.time.OffsetDateTime.parse(timestamp).toInstant(),
+                validator.validate(withTimestamp(timestamp), "user1"));
+    }
+
+    @Test
+    void acceptsLowerUtcYearBoundaryWhenItIsFutureRelativeToFixedClock() {
+        var validator = new CapsuleCreationValidator(Clock.fixed(Instant.parse("-0001-12-31T23:59:59Z"), ZoneOffset.UTC));
+        assertEquals(Instant.parse("0000-01-01T00:00:00Z"),
+                validator.validate(withTimestamp("0000-01-01T00:00:00Z"), "user1"));
+    }
+
     private void assertInvalid(CreateCapsuleRequest request, String senderId, String expectedMessage) {
         var exception = assertThrows(IllegalArgumentException.class, () -> validator.validate(request, senderId));
         assertTrue(exception.getMessage().contains(expectedMessage), exception.getMessage());
