@@ -1,9 +1,53 @@
 # EchoVault capsule API
 
-Sprint 1 creation and recipient metadata listing are implemented and tested with mocked
-persistence. No AWS deployment or live endpoint verification has been performed.
-Deployment safeguards, required CIDR parameters, proposed commands, smoke tests, and
-cleanup are documented in [the deployment runbook](deployment-runbook.md).
+Sprint 1 creation and recipient metadata listing are deployed in AWS `us-east-2` and
+passed Batch 5B live backend verification at commit `b1bb9c2`. Deployment evidence,
+safeguards, repeat-verification procedures, and cleanup proposals are documented in
+[the deployment runbook](deployment-runbook.md).
+
+## Deployment verification summary
+
+Batch 5B verified CloudFormation stack `echovault-dev` in `UPDATE_COMPLETE`, both Java 21
+Lambda functions, and the active `echovault-capsules-dev` table and `recipientId-index` GSI.
+Live POST returned HTTP 201 with a UUID v4 and `PENDING`; all eight persisted attributes
+matched. GET returned HTTP 200 with the exact metadata fields, recipient isolation,
+empty-list behavior, and private message exclusion. Invalid requests and HTTP-level
+GET/POST CORS preflights passed. Seven-day log retention was verified; observed logs
+contained no synthetic private message. Latest existing automated test reports show
+**293 passing tests, zero failures/errors/skips**; tests were not rerun for this cleanup.
+
+The initial empty `ExclusiveStartKey` serialization defect was corrected and regression
+tested before redeployment. Browser integration and unapproved-network denial remain
+untested; demo identities are not authenticated users, GSI reads remain eventually
+consistent, and billing/MFA settings were not independently verified during Batch 5B.
+One synthetic smoke-test capsule remains in DynamoDB. See the
+[detailed verification record](deployment-runbook.md#batch-5b-live-verification-record).
+
+## Frontend integration configuration
+
+API base URL: `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`
+
+Both methods use:
+`https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules`
+
+Developer B should introduce this Vite configuration when implementing the live adapter:
+
+```dotenv
+VITE_API_BASE_URL=https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev
+```
+
+The current `frontend/src/api/capsuleApi.ts` still calls the mock API and does not read
+this variable; setting it alone does not enable live integration. The adapter should
+append `/api/capsules`, send `X-Demo-User: user1` or `user2`, and use JSON Content-Type
+for POST. The header selects the sender for POST and the recipient for GET. The recipient
+in the creation body is a separate selection. No AWS credentials, cookies, or browser
+credential mode are required. Handle non-2xx `{code, message}` responses and network
+failures; do not automatically retry POST after an uncertain outcome.
+
+Serve the frontend at exactly `http://localhost:5173` from an approved network.
+`http://127.0.0.1:5173` or another port is a different origin. The existing conversion
+from `datetime-local` to `toISOString()` is compatible. Browser integration has not
+been performed; frontend files were not changed during backend verification.
 
 ## Create a capsule
 
@@ -112,10 +156,11 @@ outcome can create another capsule. A 503 does not guarantee a write never reach
 
 ### Example
 
-Replace the placeholder URL only after deployment. Choose a future timestamp:
+For a separately authorized creation test, choose a future timestamp. This creates
+another record; the Batch 5B synthetic record has already been created.
 
 ```sh
-curl -i 'https://API_ID.execute-api.REGION.amazonaws.com/dev/api/capsules' \
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
   -H 'Content-Type: application/json; charset=utf-8' \
   -H 'X-Demo-User: user1' \
   --data '{"title":"Demo capsule","message":"Synthetic message only.","recipient":"user2","unlockDateTime":"2099-01-01T12:00:00Z"}'
@@ -169,7 +214,8 @@ for small datasets. Larger workloads will need bounded API pagination and payloa
 
 GSI reads are eventually consistent. A newly created capsule can briefly be absent from
 listing even after a successful 201 creation response. Listing does not request strong
-consistency or fall back to table scans. Live index propagation has not been verified.
+consistency or fall back to table scans. During Batch 5B, the synthetic capsule appeared
+on the first post-creation listing poll; this is not a propagation-time guarantee.
 
 Errors reuse the existing two-field JSON error contract and safe messages:
 
@@ -188,13 +234,13 @@ Both success and error responses include the configured CORS origin and
 `Cache-Control: no-store`. CORS supports GET, POST, and OPTIONS, with Content-Type and
 X-Demo-User headers. API Gateway errors retain the documented default Gateway codes.
 
-Example requests (replace the placeholder URL after authorized deployment):
+Read-only example requests from an approved network:
 
 ```sh
-curl -i 'https://API_ID.execute-api.REGION.amazonaws.com/dev/api/capsules' \
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
   -H 'X-Demo-User: user2'
 
-curl -i 'https://API_ID.execute-api.REGION.amazonaws.com/dev/api/capsules' \
+curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
   -H 'X-Demo-User: user1'
 ```
 
@@ -207,7 +253,8 @@ mvn clean test
 mvn clean verify
 ```
 
-Unit tests use fixed clocks and mocked repositories/SDK clients. They need no AWS
+Tests use fixed clocks, mocked repositories/SDK clients, and real SDK serialization
+intercepted before network transmission with dummy credentials. They need no active AWS
 credentials, Docker, or AWS network access. Maven may need network access to download
 dependencies. `verify` produces the shaded Lambda artifact:
 
@@ -217,7 +264,16 @@ The JAR includes runtime dependencies and merges service-loader resources. The
 `original-echovault-backend.jar` file is the unshaded build artifact; do not deploy it.
 Java Time JSON support is unnecessary because public timestamp fields are strings.
 
-## Deployment configuration and pending verification
+The latest existing Surefire reports contain 293 passing tests: the original 283 plus
+two SDK serialization regression tests and eight storage diagnostic/privacy cases.
+`DynamoDbQuerySerializationTest` verifies omission of the first-page starting key and
+shows that an explicitly empty map serializes as `{}`. DynamoDB rejects that empty key;
+the repository now supplies `ExclusiveStartKey` only for nonempty continuation keys.
+Existing pagination tests cover subsequent pages, including empty intermediate pages.
+`StorageFailureLoggingTest` covers both handlers, safe metadata, client/service failures,
+and logger failure. These tests do not establish live AWS availability.
+
+## Deployment configuration and verified status
 
 `infra/template.yaml` is an AWS SAM template. Its CodeUri points to the prebuilt shaded
 JAR for both functions, relative to the template. Run Maven verification before any later packaging or
@@ -250,9 +306,21 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
 - Both functions use stack-managed log groups with seven-day retention and log-group
   outputs. API methods have best-effort 5 requests/second, burst 10 throttling.
 
-After separate deployment authorization, verify SAM/CloudFormation acceptance, IAM,
-live persistence, non-overwriting writes, recipient filtering and GSI propagation, API
-routing, browser preflight/CORS on success and errors, and frontend integration. No
-deployment or live AWS verification is claimed by unit tests or local artifact inspection.
+Batch 5B verified deployed routing, successful Lambda writes and queries, persistence,
+recipient filtering, GSI propagation for the test record, and HTTP-level CORS on success,
+errors, and preflight. Database failure responses and conditional-write behavior are
+covered by automated tests; failures and UUID collisions were not induced in this live run.
+Browser integration and denial from an unapproved network remain pending. Billing and
+MFA settings were not independently verified during Batch 5B.
+
+Storage failures use Lambda's built-in logger for sanitized structured metadata,
+including operation, Lambda request ID, exception/root-cause classes, and available AWS
+error/status/request ID and retry metadata. Arbitrary exception messages, request bodies,
+items, credentials, and private contents are excluded. Three delayed searches and normal
+log review found no synthetic private contents during the Batch 5B observation window.
+No storage failure occurred in that successful run, so no live failure diagnostic was
+generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
+
 Individual message retrieval, unlocking, scheduling, SQS, and notifications remain outside
-this implementation.
+this implementation. The retained synthetic capsule is identified in the runbook; cleanup
+requires separate authorization.

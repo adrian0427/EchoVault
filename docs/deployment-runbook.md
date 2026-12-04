@@ -1,34 +1,144 @@
-# EchoVault development deployment preparation
+# EchoVault development deployment runbook
 
-This runbook prepares `echovault-dev` in `us-east-2`, using profile `echovault`.
-**Deployment, artifact uploads, change sets, live smoke tests, and cleanup have not
-been authorized or executed at this checkpoint.** Commands below that change AWS
-state are proposals for a separately approved deployment or teardown session.
+The Sprint 1 backend is deployed through AWS SAM as `echovault-dev` in `us-east-2`,
+using profile `echovault`. Batch 5B live backend verification passed at commit `b1bb9c2`
+on `feat/sprint-1-backend`. Deployment and the one-capsule smoke test were previously
+authorized and completed. Commands for future deployments, additional creations, and
+cleanup below are procedures requiring separate authorization; they are not requests
+to execute them during documentation cleanup.
 
-## Verified preparation baseline
+## Deployment verification summary
 
-- Git baseline: `1b4a340`, on `feat/sprint-1-backend`; Batches 1–4 are committed.
-- AWS CLI 2.38.6; SAM CLI 1.174.1 (`/usr/local/bin/sam`); Java 21.0.2; Maven 3.9.15.
-- Profile `echovault` defaults to `us-east-2`; STS confirmed an assumed
-  `AccountFullAccessRole` session. No credentials were printed.
-- Read-only checks found no `echovault-dev` stack, `echovault-capsules-dev` table,
-  matching EchoVault Lambda functions/REST APIs/log groups, SAM-managed artifact
-  buckets, or `aws-sam-cli-managed-default` stack. This is a point-in-time inventory,
-  not a guarantee of global name availability or an inventory of unrelated resources.
-- Lambda reported account concurrency **10**, unreserved **10**, and zero functions.
-- All 283 tests passed with `mvn clean verify`; both handlers are packaged.
-- The final guarded template passed `sam validate --lint` with this profile/region.
+**Sprint 1 backend verification passed:** `echovault-dev` is `UPDATE_COMPLETE` in
+`us-east-2`, with two healthy Java 21 Lambda functions and an active DynamoDB table/GSI.
+Latest existing automated reports show **293 passing tests, zero failures/errors/skips**.
+Live POST returned HTTP 201 with UUID v4/PENDING and correct eight-attribute persistence;
+GET returned HTTP 200 with exact metadata, empty-list behavior, recipient isolation, and
+private message exclusion. Validation, HTTP-level CORS preflight, seven-day log retention,
+and observed log privacy passed. The empty `ExclusiveStartKey` defect was fixed and
+regression tested before redeployment. Browser integration and unapproved-network denial
+remain untested; demo users are not authenticated, GSI reads are eventually consistent,
+billing/MFA were not independently verified, and one synthetic capsule remains stored.
 
-The Free plan, $100 starting credit balance, and June 3, 2027 trial end date were
-supplied by the project owner; billing state was not independently revalidated.
-Observed STS and inventory permissions do not establish deployment permissions.
-IAM role creation/pass-role, CloudFormation writes, S3 uploads, API/Lambda/table
-creation, and log configuration remain unverified until the approved deployment.
+This summary and the record below can be referenced from the Sprint 1 pull request and
+issues #10, #13, #30, #31, #41 and parent stories #1 and #3. No issue closure is implied.
+
+## Verified deployment baseline
+
+- CloudFormation stack: `echovault-dev`, **UPDATE_COMPLETE**, all 12 application resources
+  in successful creation/update states at Batch 5B inspection.
+- Tool versions recorded during preparation: AWS CLI 2.38.6, SAM CLI 1.174.1,
+  Java 21.0.2, Maven 3.9.15. These are historical observations, not tool requirements.
+- Both deployed functions were Active with successful last updates, Java 21 runtime,
+  512 MB memory, 20-second timeout, and no VPC attachment.
+- Both deployed code hashes matched the local shaded JAR, size **16,577,682 bytes**.
+- Existing Surefire reports: **293 tests, all passing**. Tests were not rerun during
+  Batch 5B or this documentation cleanup. The guarded template previously passed SAM lint;
+  infrastructure was not changed during runtime remediation or Batch 5B.
+- DynamoDB table `echovault-capsules-dev` and GSI `recipientId-index`: **ACTIVE**;
+  on-demand capacity, table partition key `capsuleId`, GSI partition key `recipientId`
+  and sort key `unlockDateTime`, INCLUDE projection `title`, `senderId`, `status`.
+- Lambda account concurrency quota: **10**; neither function has reserved concurrency.
+- Billing, credits, and MFA settings were not independently verified during Batch 5B.
+
+| Function | Deployed name | Handler |
+|---|---|---|
+| Creation | `echovault-dev-CreateCapsuleFunction-xTeglBvKG0PL` | `edu.echovault.api.CreateCapsuleHandler::handleRequest` |
+| Listing | `echovault-dev-ListCapsulesFunction-sBfo28SnXJJq` | `edu.echovault.api.ListCapsulesHandler::handleRequest` |
+
+Both use `CAPSULE_TABLE_NAME=echovault-capsules-dev` and
+`ALLOWED_FRONTEND_ORIGIN=http://localhost:5173`; listing additionally uses
+`RECIPIENT_INDEX_NAME=recipientId-index`.
+
+## Batch 5B live verification record
+
+The prepared `scripts/smoke-test.py` passed during **2026-12-04 05:18:35–05:19:14 UTC**
+(December 3 in America/Los_Angeles). It created exactly one synthetic capsule and did
+not retry creation or delete data. Values of the private message were never printed.
+
+| Check | Verified result |
+|---|---|
+| Initial user2 GET | HTTP 200, `[]`; `--expect-empty` was not used |
+| POST user1 → user2 | HTTP 201, UUID v4, `PENDING` |
+| Creation response fields | Exactly `id`, `title`, `recipient`, `unlockDateTime`, `status` |
+| Strongly consistent operator GetItem | All eight String attributes matched: `capsuleId`, `senderId`, `recipientId`, `title`, `message`, `createdAt`, `unlockDateTime`, `status` |
+| Recipient GET | HTTP 200; test capsule appeared on the first post-creation poll |
+| Isolation | Capsule excluded from user1's listing; `?recipient=user2` could not override the user1 header |
+| Metadata fields | Exactly `id`, `title`, `sender`, `unlockDateTime`, `status`; no private message or internal fields |
+| Invalid/past unlock time | HTTP 400, `VALIDATION_ERROR` |
+| Missing/invalid demo identity | HTTP 400, `INVALID_DEMO_USER` |
+| Malformed JSON | HTTP 400, `INVALID_JSON` |
+| Unsupported content type | HTTP 415, `UNSUPPORTED_MEDIA_TYPE` |
+| GET/POST OPTIONS preflights | HTTP 200, correct origin, GET/POST/OPTIONS, Content-Type and X-Demo-User |
+| Application responses | Configured CORS origin and `Cache-Control: no-store`; successful GET/POST had JSON Content-Type |
+| CloudWatch privacy | Three delayed searches found no private-message matches; normal review of 19 creation and 15 listing events found no private-message or run-marker matches |
+
+GSI propagation remains eventually consistent; first-poll visibility for this record is
+not a latency guarantee. Operator GetItem verifies persisted data using operator credentials;
+live POST and GET separately demonstrate successful writes/queries under the Lambda roles.
+Earlier IAM simulation denial did not predict these successful operations and does not
+justify speculative permission changes. Database failures and UUID collisions were not
+induced during Batch 5B; those paths are covered by automated tests.
+
+### Resolved pagination defect and diagnostics
+
+The original first-page query explicitly supplied an empty `ExclusiveStartKey` map.
+SDK 2.33.9 serialized it as `{}`, which DynamoDB rejected as an invalid starting key;
+the application translated the failure to a sanitized HTTP 503. Commit `b1bb9c2` omits
+the key on the first page and supplies it only for nonempty continuation keys. After
+redeployment, live empty and populated recipient listings succeeded.
+
+The 293-test baseline preserves the original 283 tests and adds two real-SDK serialization
+regression tests plus eight storage diagnostic/privacy cases. Serialization is intercepted
+before network transmission with dummy credentials. Existing pagination tests cover
+continuation keys and empty intermediate pages; active AWS credentials are not needed.
+
+Both handlers now log sanitized structured storage failures using Lambda's built-in logger:
+operation, Lambda request ID, exception/root-cause classes, and available AWS error code,
+HTTP status, service request ID, retryability, and attempt count. Arbitrary exception
+messages, bodies, items, private contents, credentials, and tokens are excluded. Logging
+failure cannot replace the safe HTTP response. The SLF4J NOP warning remains independent
+of this logger. No storage failure occurred during the successful smoke run, so no live
+failure diagnostic was generated. Log searches establish privacy only for the observed window.
+
+### Remaining limitations and retained data
+
+- Browser integration has not been performed; HTTP-level preflight checks are not browser tests.
+- Denial from an unapproved network has not been tested, including separate IPv4/IPv6 paths.
+- Demo identities are account selectors, not authenticated users.
+- GSI reads are eventually consistent; use bounded GET retries, never blind POST retries.
+- Billing, credit balances, and MFA settings were not independently verified during Batch 5B.
+- One synthetic capsule remains: `b02f9bc9-96bf-44dc-83b3-3784fe3f9529`, title
+  `ev-smoke-d5ddf355762e487696843c92e8e62c00`. Cleanup requires separate authorization.
+
+## Frontend integration handoff
+
+API base URL: `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`
+
+Shared GET/POST endpoint:
+`https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules`
+
+Developer B should introduce:
+
+```dotenv
+VITE_API_BASE_URL=https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev
+```
+
+The current frontend adapter still uses `createMockCapsule`; it does not consume this
+variable. A live adapter must append `/api/capsules`, send `X-Demo-User: user1` or `user2`
+(sender for POST, recipient for GET), and send JSON Content-Type for POST. No AWS
+credentials or browser cookies are required. Use exactly `http://localhost:5173` from
+an approved network; other hostnames/ports are different origins. Preserve the four-field
+creation request and existing five-field response; use the exact five-field metadata
+contract above for listing. Handle non-2xx `{code, message}` and network errors, allow
+bounded listing refreshes for GSI propagation, and avoid automatic POST retries after an
+uncertain outcome. See [the API document](capsule-api.md#frontend-integration-configuration).
+No frontend or browser integration is claimed by this backend handoff.
 
 ## Safeguards and their limits
 
-The template retains one on-demand DynamoDB table/GSI, two Java 21 functions, and
-one regional REST API. No scheduling, queues, provisioned concurrency, VPC/NAT,
+Deployed configuration inspection confirmed one on-demand DynamoDB table/GSI, two
+Java 21 functions, and one regional REST API. No scheduling, queues, provisioned concurrency, VPC/NAT,
 paid security service, or authentication infrastructure is introduced.
 
 - API methods use a best-effort throttle of 5 requests/second with burst 10 **per
@@ -45,7 +155,7 @@ paid security service, or authentication infrastructure is introduced.
 - Prefer a single IPv4 `/32` and appropriate narrow IPv6 range. Shared NAT ranges
   also authorize other people on that network. VPNs, proxies, and network changes
   can change the source address AWS observes. Have the owner obtain/approve CIDRs;
-  this preparation does not discover public addresses automatically.
+  this runbook does not discover public addresses automatically.
 - `PerFunctionReservedConcurrency=0` means **omit the property**, not reserve zero
   Lambda executions. The observed limit of 10 cannot support positive reservations:
   AWS requires 100 units left unreserved. Leave zero for this account. Only after a
@@ -56,7 +166,7 @@ CORS, IP restrictions, throttling, and concurrency controls are not authenticate
 user identity. Anyone on an approved network can select either demo user. Use only
 synthetic messages. Keep sessions short and inspect usage after demonstrations.
 
-## Recheck before the approved deployment
+## Recheck before a future authorized deployment
 
 These commands are read-only/local:
 
@@ -75,8 +185,9 @@ If browser credentials expire, the owner must run `aws login --profile echovault
 manually, complete browser authentication, and rerun STS. Never paste cached tokens,
 create permanent keys, or store credentials in the repository.
 
-Repeat the targeted resource inventory if deployment is delayed. Stop on conflicts
-or AccessDenied; do not delete existing resources or infer permissions from the role name.
+Recheck the existing stack and resource inventory before any future deployment. Stop on
+unexpected conflicts or AccessDenied; do not delete existing resources or infer permissions
+from the role name.
 
 ## Supply approved CIDRs locally
 
@@ -109,7 +220,7 @@ The template pattern additionally rejects empty and `/0` elements; AWS validates
 actual policy. Local IP syntax checking does not establish that a network is approved.
 Do not proceed if validation fails, or broaden ranges to bypass a denied request.
 
-## Proposed deployment — do not execute before explicit approval
+## Future redeployment procedure — separate authorization required
 
 From the repository root, with the approved CIDRs still in the terminal environment:
 
@@ -137,24 +248,28 @@ IAM resources require `CAPABILITY_NAMED_IAM`. Keep rollback enabled (the default
 
 `--resolve-s3` can create `aws-sam-cli-managed-default` and its artifact bucket, and
 uploads the JAR **before** the application change-set confirmation. Thus confirmation
-is not a read-only boundary. The next approval must explicitly cover the SAM bootstrap,
-artifact uploads, change-set creation, and deployment. Do not run this command even
-with `--no-execute-changeset` at the preparation checkpoint. Do not run `sam package`
-either, because it uploads artifacts.
+is not a read-only boundary. Any future approval must cover artifact uploads, change-set
+creation, deployment, and bootstrap creation if needed. Documentation cleanup does not
+authorize this command, even with `--no-execute-changeset`, or `sam package`, which also
+uploads artifacts.
 
 An already approved, region-compatible artifact bucket could instead be supplied
-with `--s3-bucket`; do not combine it with `--resolve-s3`. None was found during inspection.
+with `--s3-bucket`; do not combine it with `--resolve-s3`. Recheck the existing deployment's
+artifact bucket before selecting an alternative.
 Do not enable public bucket access. Inspect the displayed change set before answering
 the confirmation prompt: expect only the application resources listed below. A denied
 operation or unsupported Free-plan service is a blocker; do not upgrade the account or
 add keys as a workaround without separate owner authorization.
 
-Expected application resources: table and GSI, two functions, two execution roles,
+Existing application resources: table and GSI, two functions, two execution roles,
 Lambda invocation permissions, one REST API with GET/POST and generated OPTIONS,
 API deployment/stage, and two log groups. The bootstrap bucket/stack is separate.
-No table/index schema or replacement change was introduced in this checkpoint.
+No table/index schema or replacement change was introduced during runtime remediation.
 
-## Post-deployment inspection and smoke tests — not executed yet
+## Repeat inspection and smoke-test procedure
+
+Batch 5B results are recorded above. Rerunning the full smoke script creates another
+capsule and requires new authorization; no repeat execution is part of this cleanup.
 
 Inspect stack status and outputs:
 
@@ -164,11 +279,16 @@ aws cloudformation describe-stack-resources --stack-name echovault-dev --profile
 aws cloudformation describe-stack-events --stack-name echovault-dev --profile echovault --region us-east-2
 ```
 
-Use `CapsuleCreationEndpoint` for both methods. Set `EV_API_URL` to that output.
-After explicit live-test authorization, from an approved network:
+Use `CapsuleCreationEndpoint` for both methods:
 
 ```sh
-python3 scripts/smoke-test.py --api-url "$EV_API_URL" --expect-empty
+EV_API_URL='https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules'
+```
+
+After separate live-test authorization, from an approved network:
+
+```sh
+python3 scripts/smoke-test.py --api-url "$EV_API_URL"
 ```
 
 Use `--expect-empty` **only for a verified fresh recipient dataset**. On reruns, omit
@@ -177,7 +297,7 @@ The script defaults to profile `echovault`, region `us-east-2`, stack `echovault
 and the development origin. It creates exactly one synthetic capsule and prints its
 ID for later conditional cleanup. It does not delete data or blindly retry POST.
 
-Checks performed by the proposed script:
+Checks performed by the script (passed during Batch 5B):
 
 1. GET user2 returns 200 and an array; asserts `[]` only with `--expect-empty`.
 2. POST user1 → user2 returns 201, UUID, PENDING, and exact creation response fields.
@@ -289,9 +409,9 @@ approving prefix/object or bootstrap cleanup. Never empty a shared bucket indisc
 No automatic backup/PITR is configured. Do not delete a table to resolve a deployment
 conflict; stop and review ownership instead.
 
-## Approval gate
+## Future action authorization
 
-Preparation is complete only after reviewing the actual validation report and supplying
-approved CIDRs. A subsequent explicit approval must cover bootstrap/artifact writes,
-change-set creation, reviewed deployment, and separately authorized live smoke tests.
-No deployment action follows automatically from this document or local validation.
+Sprint 1 deployment and Batch 5B backend verification are complete. Future deployment,
+artifact uploads, change sets, additional capsule creations, and cleanup require separate
+authorization. No AWS action follows automatically from this document or local validation.
+Browser integration and unapproved-network denial remain unverified as recorded above.
