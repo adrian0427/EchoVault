@@ -2,6 +2,8 @@
 
 Sprint 1 creation and recipient metadata listing are implemented and tested with mocked
 persistence. No AWS deployment or live endpoint verification has been performed.
+Deployment safeguards, required CIDR parameters, proposed commands, smoke tests, and
+cleanup are documented in [the deployment runbook](deployment-runbook.md).
 
 ## Create a capsule
 
@@ -224,6 +226,11 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
 - `Environment`: defaults to `dev`; controls table suffix and API stage.
 - `AllowedFrontendOrigin`: defaults to `http://localhost:5173`; set the actual origin
   without a trailing slash.
+- `AllowedSourceCidrs`: required approved IPv4/IPv6 CIDR list, without a public default.
+  Both actual calls and OPTIONS must originate on an approved network. This restriction
+  supplements the demo selector and does not authenticate a user.
+- `PerFunctionReservedConcurrency`: defaults to zero, which omits reservation. The
+  observed development account quota cannot support positive reservations.
 - Lambda runtime: Java 21; handlers:
   `edu.echovault.api.CreateCapsuleHandler::handleRequest` and
   `edu.echovault.api.ListCapsulesHandler::handleRequest`.
@@ -240,6 +247,8 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
   ARN, plus basic Lambda logging permissions. It cannot PutItem, GetItem, or Scan.
 - Both routes share one REST API, origin configuration, and deployment JAR. Outputs
   identify both Lambda functions; `CapsuleCreationEndpoint` is the URL for both methods.
+- Both functions use stack-managed log groups with seven-day retention and log-group
+  outputs. API methods have best-effort 5 requests/second, burst 10 throttling.
 
 After separate deployment authorization, verify SAM/CloudFormation acceptance, IAM,
 live persistence, non-overwriting writes, recipient filtering and GSI propagation, API

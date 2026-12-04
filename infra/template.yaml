@@ -13,6 +13,21 @@ Parameters:
     Default: http://localhost:5173
     AllowedPattern: 'https?://[A-Za-z0-9.-]+(:[0-9]+)?'
     Description: Single frontend origin without a trailing slash; CORS is not authentication.
+  AllowedSourceCidrs:
+    Type: CommaDelimitedList
+    AllowedPattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/(3[0-2]|[12][0-9]|[1-9])|[0-9A-Fa-f:]+/(12[0-8]|1[01][0-9]|[1-9][0-9]?)'
+    ConstraintDescription: Supply approved IPv4/IPv6 CIDRs; empty values and /0 networks are forbidden.
+    Description: Required approved source networks; no default. Use narrow ranges and verify each CIDR before deployment.
+  PerFunctionReservedConcurrency:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1, 2]
+    Description: Zero omits reservation (not Lambda reserved concurrency zero). Enable only after checking account quota headroom.
+
+Conditions:
+  UseReservedConcurrency:
+    Fn::Not:
+      - Fn::Equals: [{Ref: PerFunctionReservedConcurrency}, 0]
 
 Resources:
   CapsuleApi:
@@ -20,7 +35,34 @@ Resources:
     Properties:
       StageName:
         Ref: Environment
-      EndpointConfiguration: REGIONAL
+      EndpointConfiguration:
+        Type: REGIONAL
+        IpAddressType: dualstack
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+          DataTraceEnabled: false
+      Auth:
+        ResourcePolicy:
+          CustomStatements:
+            - Effect: Allow
+              Principal: '*'
+              Action: execute-api:Invoke
+              Resource: execute-api:/*
+              Condition:
+                IpAddress:
+                  aws:SourceIp:
+                    Ref: AllowedSourceCidrs
+            - Effect: Deny
+              Principal: '*'
+              Action: execute-api:Invoke
+              Resource: execute-api:/*
+              Condition:
+                NotIpAddress:
+                  aws:SourceIp:
+                    Ref: AllowedSourceCidrs
       Cors:
         AllowOrigin:
           Fn::Sub: "'${AllowedFrontendOrigin}'"
@@ -54,6 +96,11 @@ Resources:
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
       Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: CreateCapsuleLogGroup
       Environment:
         Variables:
           CAPSULE_TABLE_NAME:
@@ -86,6 +133,11 @@ Resources:
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
       Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: ListCapsulesLogGroup
       Environment:
         Variables:
           CAPSULE_TABLE_NAME:
@@ -109,6 +161,24 @@ Resources:
               Ref: CapsuleApi
             Path: /api/capsules
             Method: get
+
+  CreateCapsuleLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/create
+      RetentionInDays: 7
+
+  ListCapsulesLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/list
+      RetentionInDays: 7
 
   CapsuleTable:
     Type: AWS::DynamoDB::Table
@@ -141,6 +211,14 @@ Resources:
               - status
 
 Outputs:
+  CreateCapsuleLogGroupName:
+    Description: Stack-managed creation logs; seven-day retention, deleted with stack.
+    Value:
+      Ref: CreateCapsuleLogGroup
+  ListCapsulesLogGroupName:
+    Description: Stack-managed listing logs; seven-day retention, deleted with stack.
+    Value:
+      Ref: ListCapsulesLogGroup
   ListCapsulesFunctionName:
     Description: Recipient metadata listing Lambda function name.
     Value:
