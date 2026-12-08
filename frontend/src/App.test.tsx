@@ -1,7 +1,12 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import App from './App'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 describe('Capsule creation form', () => {
   it('displays errors when required fields are empty', async () => {
@@ -102,5 +107,74 @@ describe('Capsule creation form', () => {
     )
 
     expect(screen.getByLabelText('Title')).toHaveValue('Future message')
+  })
+})
+
+describe('Demo account switching', () => {
+  it('fetches the correct capsules when switching demo users', async () => {
+    const user = userEvent.setup()
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          {
+            id: 'capsule-1',
+            title: 'User 1 Capsule',
+            sender: 'Demo User 2',
+            unlockDateTime: '2099-01-01T12:00:00.000Z',
+            status: 'LOCKED',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          {
+            id: 'capsule-2',
+            title: 'User 2 Capsule',
+            sender: 'Demo User 1',
+            unlockDateTime: '2099-02-01T12:00:00.000Z',
+            status: 'LOCKED',
+          },
+        ],
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Received Capsules' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('User 1 Capsule')).toBeInTheDocument()
+    })
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/api/capsules'),
+      expect.objectContaining({
+        headers: { 'X-Demo-User': 'user1' },
+      }),
+    )
+
+    await user.selectOptions(screen.getByLabelText('Switch demo account'), 'user2')
+
+    await waitFor(() => {
+      expect(screen.getByText('User 2 Capsule')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByText('User 1 Capsule')).not.toBeInTheDocument()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/capsules'),
+      expect.objectContaining({
+        headers: { 'X-Demo-User': 'user2' },
+      }),
+    )
+
+    expect(screen.getByText('Active: Demo User 2')).toBeInTheDocument()
   })
 })

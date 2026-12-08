@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { createCapsule } from './api/capsuleApi'
-import type { CapsuleCreateRequest } from './api/capsuleTypes'
+import { createCapsule, getReceivedCapsules } from './api/capsuleApi'
+import type { CapsuleCreateRequest, ReceivedCapsule } from './api/capsuleTypes'
+import ReceivedCapsules from './components/ReceivedCapsules'
 
 type FormErrors = {
   title: string
@@ -17,6 +18,8 @@ function getLocalDateTime() {
 
   return localTime.toISOString().slice(0, 16)
 }
+
+type DemoUser = 'user1' | 'user2'
 
 function App() {
   const [title, setTitle] = useState('')
@@ -35,8 +38,53 @@ function App() {
   const [apiError, setApiError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [simulateFailure, setSimulateFailure] = useState(false)
+  const [activeView, setActiveView] = useState<'create' | 'received'>('create')
+  const [activeDemoUser, setActiveDemoUser] = useState<DemoUser>('user1')
+  const [receivedCapsules, setReceivedCapsules] = useState<ReceivedCapsule[]>([])
+  const [isLoadingCapsules, setIsLoadingCapsules] = useState(false)
+  const [capsuleLoadError, setCapsuleLoadError] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const minimumUnlockDateTime = getLocalDateTime()
+
+  useEffect(() => {
+    if (activeView !== 'received') {
+      return
+    }
+
+    let isActive = true
+
+    async function loadCapsules() {
+      setIsLoadingCapsules(true)
+      setCapsuleLoadError('')
+
+      try {
+        const capsules = await getReceivedCapsules(activeDemoUser)
+
+        if (isActive) {
+          setReceivedCapsules(capsules)
+        }
+      } catch (error) {
+        if (isActive) {
+          setCapsuleLoadError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load capsules. Please try again.',
+          )
+        }
+      } finally {
+        if (isActive) {
+          setIsLoadingCapsules(false)
+        }
+      }
+    }
+
+    void loadCapsules()
+
+    return () => {
+      isActive = false
+    }
+  }, [activeView, refreshKey, activeDemoUser])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -114,6 +162,56 @@ function App() {
           </p>
         </header>
 
+        <div className="mb-6 rounded-xl bg-white p-4 shadow">
+          <div className="mb-3 flex items-center justify-between">
+            <label htmlFor="demoUser" className="font-medium">
+              Switch demo account
+            </label>
+            <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-semibold text-blue-800">
+              Active: {activeDemoUser === 'user1' ? 'Demo User 1' : 'Demo User 2'}
+            </span>
+          </div>
+
+          <select
+            id="demoUser"
+            value={activeDemoUser}
+            onChange={(event) =>
+              setActiveDemoUser(event.target.value as DemoUser)
+            }
+            className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3"
+          >
+            <option value="user1">Demo User 1</option>
+            <option value="user2">Demo User 2</option>
+          </select>
+        </div>
+
+        <nav className="mb-8 flex justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveView('create')}
+            className={`rounded-lg px-5 py-2 font-medium ${
+              activeView === 'create'
+                ? 'bg-blue-700 text-white'
+                : 'bg-white text-slate-700 shadow'
+            }`}
+          >
+            Create Capsule
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('received')}
+            className={`rounded-lg px-5 py-2 font-medium ${
+              activeView === 'received'
+                ? 'bg-blue-700 text-white'
+                : 'bg-white text-slate-700 shadow'
+            }`}
+          >
+            Received Capsules
+          </button>
+        </nav>
+
+        {activeView === 'create' ? (
         <form
           onSubmit={handleSubmit}
           noValidate
@@ -271,6 +369,14 @@ function App() {
             {isSubmitting ? 'Creating capsule...' : 'Create capsule'}
           </button>
         </form>
+        ) : (
+          <ReceivedCapsules
+            capsules={receivedCapsules}
+            isLoading={isLoadingCapsules}
+            error={capsuleLoadError}
+            onRetry={() => setRefreshKey((previous) => previous + 1)}
+          />
+        )}
       </div>
     </main>
   )

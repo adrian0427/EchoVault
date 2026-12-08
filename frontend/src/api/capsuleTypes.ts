@@ -12,3 +12,11 @@ export type CapsuleCreateResponse = {
   unlockDateTime: string
   status: 'PENDING'
 }
+
+export type ReceivedCapsule = {
+  id: string
+  title: string
+  sender: string
+  unlockDateTime: string
+  status: 'PENDING' | 'LOCKED' | 'UNLOCKED'
+}
