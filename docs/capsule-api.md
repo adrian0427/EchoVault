@@ -17,10 +17,11 @@ contained no synthetic private message. Latest existing automated test reports s
 **293 passing tests, zero failures/errors/skips**; tests were not rerun for this cleanup.
 
 The initial empty `ExclusiveStartKey` serialization defect was corrected and regression
-tested before redeployment. Browser integration and unapproved-network denial remain
-untested; demo identities are not authenticated users, GSI reads remain eventually
+tested before redeployment. At Batch 5B, browser integration and unapproved-network
+denial were untested; demo identities are not authenticated users, GSI reads remain eventually
 consistent, and billing/MFA settings were not independently verified during Batch 5B.
-One synthetic smoke-test capsule remains in DynamoDB. See the
+One synthetic smoke-test capsule was retained at Batch 5B; Batch 0 subsequently created
+the separately recorded `test3` capsule. See the
 [detailed verification record](deployment-runbook.md#batch-5b-live-verification-record).
 
 ## Frontend integration configuration
@@ -30,24 +31,102 @@ API base URL: `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`
 Both methods use:
 `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules`
 
-Developer B should introduce this Vite configuration when implementing the live adapter:
+Copy `frontend/.env.example` to ignored `frontend/.env.local`:
 
 ```dotenv
 VITE_API_BASE_URL=https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev
 ```
 
-The current `frontend/src/api/capsuleApi.ts` still calls the mock API and does not read
-this variable; setting it alone does not enable live integration. The adapter should
-append `/api/capsules`, send `X-Demo-User: user1` or `user2`, and use JSON Content-Type
-for POST. The header selects the sender for POST and the recipient for GET. The recipient
-in the creation body is a separate selection. No AWS credentials, cookies, or browser
-credential mode are required. Handle non-2xx `{code, message}` responses and network
-failures; do not automatically retry POST after an uncertain outcome.
+The frontend now implements both live POST creation and GET metadata listing through
+shared base URL handling. It removes trailing slashes and appends `/api/capsules`.
+Missing configuration produces an explicit error. POST sends JSON Content-Type and
+`X-Demo-User` from the active demo account; GET uses that account as the recipient.
+The creation form recipient remains independent. No AWS credentials, cookies, or browser
+credential mode are required. Structured backend errors and network failures are shown;
+POST is never automatically retried and never falls back to the mock. A network failure
+can leave creation outcome uncertain. The mock module remains available for isolated tests.
 
-Serve the frontend at exactly `http://localhost:5173` from an approved network.
-`http://127.0.0.1:5173` or another port is a different origin. The existing conversion
-from `datetime-local` to `toISOString()` is compatible. Browser integration has not
-been performed; frontend files were not changed during backend verification.
+Creation confirmation accepts `PENDING`, `LOCKED`, and `UNLOCKED`, preserving the existing
+five-field response. The deployed creation implementation currently returns `PENDING`;
+future scheduling can return `LOCKED` without a frontend change. Listing renders all
+three statuses and retains only metadata, excluding private messages for every status.
+Account switching clears prior drafts, data, and feedback; late results cannot overwrite
+the new account's state. Already submitted POSTs can still persist for their original sender.
+
+From `frontend/`, run `npm run dev` and open exactly `http://localhost:5173` from an
+approved network. Vite fixes port 5173 with `strictPort: true`, failing if occupied.
+`http://127.0.0.1:5173` or another port is a different origin. Restart Vite after changing
+configuration. Existing `datetime-local` conversion to `toISOString()` is preserved.
+
+### Integration diagnostic observations (December 7, 2026, America/Los_Angeles)
+
+At the initial diagnostic inspection, no local frontend environment file was present. Without `VITE_API_BASE_URL`, listing
+stops before fetch. The former mock creation path hid this missing configuration.
+The existing account-switch test also lacked an environment stub; tests now supply one.
+
+Read-only HTTP probes to the deployed endpoint with `Origin: http://localhost:5173`:
+
+| Probe | Result |
+|---|---|
+| IPv4 GET, user1 | HTTP 200, empty list (2-byte body) |
+| IPv4 GET, user2 | HTTP 200 (body not printed) |
+| IPv4 OPTIONS for GET and POST | HTTP 200; allows exact origin, GET/POST/OPTIONS, Content-Type and X-Demo-User |
+| IPv6 GET, user2 | HTTP 403, `AccessDeniedException`; expected CORS headers present |
+| IPv6 OPTIONS for GET and POST | HTTP 403, `AccessDeniedException`; expected CORS headers present |
+
+The IPv4 GET responses also include the exact allowed origin, methods, headers, and
+`Cache-Control: no-store`. These probes found no missing CORS headers. IPv6 denial is
+consistent with the source CIDR policy in `infra/template.yaml`; its rejected preflight
+can appear as a browser CORS/network error even with CORS headers present. This is an
+inference: live CloudFormation inspection was blocked by the expired `echovault` AWS
+login, so deployed CIDR membership was not independently confirmed. Do not remove the
+allowlist. At that point, deployed CIDR verification remained pending. The owner
+subsequently confirmed the cause and selected the IPv4-only change described below.
+No addresses or credentials are committed.
+
+The initial sandbox probes could not resolve DNS; network-enabled probes produced the
+results above. A fetch network error alone cannot establish CORS failure. Check local
+configuration and exact browser origin first, then DevTools OPTIONS/GET status and headers,
+source address family and policy. HTTP 403 indicates access denial; a structured
+`STORAGE_UNAVAILABLE` HTTP 503 indicates a backend storage failure. Successful IPv4 GET
+shows storage was available on that path during these probes, not a guarantee for all requests.
+
+No browser integration test or live POST was performed during those initial diagnostic
+probes. Later owner-reported manual verification is recorded below.
+
+### Confirmed cause and IPv4-only decision — deployed
+
+The owner confirmed that the approved IPv4 address still matched the public IPv4
+address, while the IPv6 address rotated away from its approved `/128` CIDR.
+The earlier IPv4 HTTP 200 and IPv6 HTTP 403 results therefore reflected source IP
+restrictions, not missing CORS headers. These historical results remain unchanged.
+
+For the classroom demonstration, the IPv4-only Regional API configuration
+(`IpAddressType: ipv4`) was deployed on December 7, 2026, Pacific time. Normal terminal
+GET returned HTTP 200. The existing source allowlist and explicit Deny remain unchanged,
+as do CORS and all other API settings. IPv4 avoids selecting an unapproved rotated IPv6
+source. No public addresses are hardcoded; clients still require approved IPv4 access.
+
+### Batch 0 Chrome verification and remaining limitations
+
+On **December 7, 2026, Pacific time**, the owner successfully verified Chrome at
+**http://localhost:5173**:
+
+- Live GET displayed existing DynamoDB capsule metadata.
+- Live POST created capsule `1d883ec2-9ff3-4b25-aefd-d990c992bdda`, title `test3`,
+  with sender `user2`, recipient `user2`, and backend status `PENDING`.
+- The new capsule appeared in the recipient's received-capsules page, where private
+  message contents were not displayed.
+- Previous local checks passed: **32 frontend tests**, lint, and production build.
+  These checks were not rerun during this documentation update.
+
+**Chrome is recommended for development and demonstration.** Safari continued returning
+HTTP 403 during CORS preflight. Private Relay or IP privacy behavior is suspected,
+but the Safari cause is not conclusively verified. Developer B's network access remains
+unverified; this Chrome result does not establish cross-browser or other-network access.
+The manual test verified the user2/PENDING flow; automated tests cover other identities,
+stale responses, and LOCKED/UNLOCKED handling. No additional capsules were created in
+this documentation update. See the [full verification record](deployment-runbook.md#batch-0-manual-browser-verification--december-7-2026-pacific-time).
 
 ## Create a capsule
 
@@ -279,10 +358,13 @@ and logger failure. These tests do not establish live AWS availability.
 JAR for both functions, relative to the template. Run Maven verification before any later packaging or
 deployment. No SAM source build is required for this prebuilt-artifact configuration.
 
+- Endpoint configuration: Regional, IPv4-only in both the deployed API and local template.
+  The historical verification above used a dual-stack endpoint.
 - `Environment`: defaults to `dev`; controls table suffix and API stage.
 - `AllowedFrontendOrigin`: defaults to `http://localhost:5173`; set the actual origin
   without a trailing slash.
-- `AllowedSourceCidrs`: required approved IPv4/IPv6 CIDR list, without a public default.
+- `AllowedSourceCidrs`: unchanged required approved CIDR list, without a public default.
+  Preserve existing values; IPv6 entries do not enable IPv6 on the IPv4-only endpoint.
   Both actual calls and OPTIONS must originate on an approved network. This restriction
   supplements the demo selector and does not authenticate a user.
 - `PerFunctionReservedConcurrency`: defaults to zero, which omits reservation. The
@@ -310,8 +392,10 @@ Batch 5B verified deployed routing, successful Lambda writes and queries, persis
 recipient filtering, GSI propagation for the test record, and HTTP-level CORS on success,
 errors, and preflight. Database failure responses and conditional-write behavior are
 covered by automated tests; failures and UUID collisions were not induced in this live run.
-Browser integration and denial from an unapproved network remain pending. Billing and
-MFA settings were not independently verified during Batch 5B.
+Browser integration was pending at Batch 5B; later Batch 0 Chrome creation and
+retrieval passed as reported above. Safari preflight 403 remains unresolved, and
+Developer B's network access remains unverified. Billing and MFA settings were not
+independently verified during Batch 5B.
 
 Storage failures use Lambda's built-in logger for sanitized structured metadata,
 including operation, Lambda request ID, exception/root-cause classes, and available AWS
@@ -322,5 +406,5 @@ No storage failure occurred in that successful run, so no live failure diagnosti
 generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
 
 Individual message retrieval, unlocking, scheduling, SQS, and notifications remain outside
-this implementation. The retained synthetic capsule is identified in the runbook; cleanup
+this implementation. The retained test capsules are identified in the runbook; cleanup
 requires separate authorization.
