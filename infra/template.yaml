@@ -37,7 +37,7 @@ Resources:
         Ref: Environment
       EndpointConfiguration:
         Type: REGIONAL
-        IpAddressType: dualstack
+        IpAddressType: ipv4
       MethodSettings:
         - ResourcePath: '/*'
           HttpMethod: '*'

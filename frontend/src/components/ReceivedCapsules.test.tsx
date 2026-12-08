@@ -3,14 +3,14 @@ import { describe, it, expect } from 'vitest'
 import ReceivedCapsules from './ReceivedCapsules'
 
 describe('Received capsules', () => {
-  it('displays locked capsule details without exposing message contents', () => {
+  it.each(['PENDING', 'LOCKED', 'UNLOCKED'] as const)('displays %s metadata without exposing message contents', (status) => {
     const capsules = [
       {
         id: 'capsule-1',
         title: 'Birthday Surprise',
         sender: 'Alice',
         unlockDateTime: '2099-05-15T12:00:00.000Z',
-        status: 'LOCKED' as const,
+        status,
         message: 'This is a secret birthday message.',
       },
       {
@@ -18,7 +18,7 @@ describe('Received capsules', () => {
         title: 'Future Plans',
         sender: 'Bob',
         unlockDateTime: '2099-06-20T15:30:00.000Z',
-        status: 'LOCKED' as const,
+        status,
         message: 'These are private future plans.',
       },
     ]
@@ -48,7 +48,7 @@ describe('Received capsules', () => {
       ),
     ).toBeInTheDocument()
 
-    expect(screen.getAllByText('Locked')).toHaveLength(2)
+    expect(screen.getAllByText(status === 'PENDING' ? 'Pending' : status === 'LOCKED' ? 'Locked' : 'Unlocked')).toHaveLength(2)
 
     expect(
       screen.queryByText('This is a secret birthday message.'),

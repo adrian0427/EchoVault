@@ -16,9 +16,10 @@ Live POST returned HTTP 201 with UUID v4/PENDING and correct eight-attribute per
 GET returned HTTP 200 with exact metadata, empty-list behavior, recipient isolation, and
 private message exclusion. Validation, HTTP-level CORS preflight, seven-day log retention,
 and observed log privacy passed. The empty `ExclusiveStartKey` defect was fixed and
-regression tested before redeployment. Browser integration and unapproved-network denial
-remain untested; demo users are not authenticated, GSI reads are eventually consistent,
-billing/MFA were not independently verified, and one synthetic capsule remains stored.
+regression tested before redeployment. At Batch 5B, browser integration and
+unapproved-network denial were untested; demo users were not authenticated, GSI reads
+were eventually consistent, billing/MFA were not independently verified, and one
+synthetic capsule remained stored. Later Batch 0 Chrome verification is recorded below.
 
 This summary and the record below can be referenced from the Sprint 1 pull request and
 issues #10, #13, #30, #31, #41 and parent stories #1 and #3. No issue closure is implied.
@@ -101,9 +102,10 @@ failure cannot replace the safe HTTP response. The SLF4J NOP warning remains ind
 of this logger. No storage failure occurred during the successful smoke run, so no live
 failure diagnostic was generated. Log searches establish privacy only for the observed window.
 
-### Remaining limitations and retained data
+### Batch 5B limitations and retained data (historical)
 
-- Browser integration has not been performed; HTTP-level preflight checks are not browser tests.
+- Browser integration had not been performed at Batch 5B; later Chrome verification
+  is recorded in the Batch 0 section below. HTTP-level preflights alone are not browser tests.
 - Denial from an unapproved network has not been tested, including separate IPv4/IPv6 paths.
 - Demo identities are account selectors, not authenticated users.
 - GSI reads are eventually consistent; use bounded GET retries, never blind POST retries.
@@ -118,22 +120,78 @@ API base URL: `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`
 Shared GET/POST endpoint:
 `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules`
 
-Developer B should introduce:
+The frontend now implements live POST and GET using `VITE_API_BASE_URL` from
+`frontend/.env.local` (copy `frontend/.env.example`). It shares URL normalization,
+uses the active demo identity for sender/recipient headers, and keeps the creation
+recipient separate. POST sends JSON, handles errors without retries or mock fallback,
+and confirms the returned status. All three statuses are supported; listing remains
+metadata only. No credentials are included in the frontend.
 
-```dotenv
-VITE_API_BASE_URL=https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev
-```
+Run `npm run dev` from `frontend/` and use exactly `http://localhost:5173`. Vite now
+fails if port 5173 is occupied instead of moving to a different origin. Restart after
+environment changes. See [the API integration observations](capsule-api.md#integration-diagnostic-observations-december-7-2026-americalos_angeles)
+for the December 7 read-only checks: IPv4 GET and GET/POST preflights succeeded, while IPv6
+GET and GET/POST preflights returned 403 AccessDeniedException with CORS headers present.
+At the time of those probes, source policy denial was an inference; live CIDRs could
+not be inspected because the AWS profile session expired. No deployed infrastructure
+was changed during that verification. The confirmed follow-up and local template
+change are recorded below.
 
-The current frontend adapter still uses `createMockCapsule`; it does not consume this
-variable. A live adapter must append `/api/capsules`, send `X-Demo-User: user1` or `user2`
-(sender for POST, recipient for GET), and send JSON Content-Type for POST. No AWS
-credentials or browser cookies are required. Use exactly `http://localhost:5173` from
-an approved network; other hostnames/ports are different origins. Preserve the four-field
-creation request and existing five-field response; use the exact five-field metadata
-contract above for listing. Handle non-2xx `{code, message}` and network errors, allow
-bounded listing refreshes for GSI propagation, and avoid automatic POST retries after an
-uncertain outcome. See [the API document](capsule-api.md#frontend-integration-configuration).
-No frontend or browser integration is claimed by this backend handoff.
+The initial frontend implementation and mocked-fetch tests did not establish browser
+verification and created no live capsules. Subsequent manual Chrome verification
+created the capsule recorded below; no deletion is reported.
+
+## IPv4-only classroom demonstration configuration — deployed
+
+The owner subsequently confirmed that the approved IPv4 address still matches the
+current public IPv4 address, while the current IPv6 address rotated away from its
+approved `/128` CIDR. IPv4 GET succeeds with HTTP 200; IPv6 GET returns HTTP 403
+`AccessDeniedException`. This confirms source IP policy denial as the browser
+connectivity cause, rather than missing CORS headers.
+
+For this classroom demonstration, the deployed configuration and local template specify
+`EndpointConfiguration.Type: REGIONAL` and `IpAddressType: ipv4`. Using IPv4 avoids
+the browser choosing a rotated, unapproved IPv6 source. The restrictive
+`AllowedSourceCidrs` policy, including its explicit Deny, is unchanged. Existing
+IPv6 CIDR entries may remain in the parameter; they do not enable IPv6 connectivity
+on an IPv4-only endpoint. IPv4 access still requires an approved source network;
+future IPv4 changes require the same narrow approval process.
+
+The owner confirmed deployment of the IPv4-only configuration on December 7, 2026,
+Pacific time. Normal terminal GET returned HTTP 200. Historical verification above
+describes the earlier dual-stack endpoint. IPv6-only clients require IPv4 connectivity.
+No public IP addresses are recorded here, and the source allowlist remains restrictive.
+
+## Batch 0 manual browser verification — December 7, 2026, Pacific time
+
+The owner reported successful manual verification in **Chrome at
+http://localhost:5173**, following the IPv4-only deployment:
+
+| Check | Verified result |
+|---|---|
+| Live GET | Existing DynamoDB capsule metadata displayed in the received-capsules UI |
+| Live POST | Created capsule `1d883ec2-9ff3-4b25-aefd-d990c992bdda` |
+| Title | `test3` |
+| Sender / recipient | `user2` / `user2` |
+| Creation response status | `PENDING` |
+| Recipient listing after creation | Newly created capsule appeared in user2's received-capsules page |
+| Received-list privacy | Private message contents were not displayed |
+| Previous local automated verification | 32 frontend tests passed; lint and production build passed |
+
+These are owner-reported manual results, not a new automated or live test run during
+this documentation update. The capsule above is retained test data; creating more
+capsules or deleting this one requires separate authorization. The Batch 5B capsule
+record above remains historical evidence and is not replaced by this record.
+
+**Recommend Chrome for development and demonstration.** Safari continued returning
+HTTP 403 during CORS preflight, while Chrome successfully created and retrieved
+capsules. Safari Private Relay or IP privacy behavior is suspected but has not been
+conclusively verified; do not describe that hypothesis as the confirmed cause.
+Developer B's network access remains unverified. Chrome success on this tested network
+does not establish access from another network or general cross-browser compatibility.
+Manual coverage establishes the observed user2 flow and received-list privacy; other
+account combinations, stale-response protection, and LOCKED/UNLOCKED rendering remain
+supported by automated tests rather than this manual creation test.
 
 ## Safeguards and their limits
 
@@ -150,9 +208,10 @@ paid security service, or authentication infrastructure is introduced.
 - `AllowedSourceCidrs` is required and has no default. An IP-conditioned Allow plus
   explicit Deny outside the approved ranges applies to every API method, including
   OPTIONS. There is no public fallback and no `/0` parameter value is allowed.
-- The API is dual-stack. Supply approved IPv4 **and** IPv6 ranges for networks that
-  use both. Unlisted IPv6 sources are denied; do not fix that by allowing all IPv6.
-- Prefer a single IPv4 `/32` and appropriate narrow IPv6 range. Shared NAT ranges
+- The deployed API and local template select an IPv4-only Regional API. Historical
+  Batch 5B verification used dual-stack. Preserve existing approved CIDRs during
+  future deployments; do not broaden them to bypass denials.
+- Prefer a single approved IPv4 `/32` for each demonstration network. Shared NAT ranges
   also authorize other people on that network. VPNs, proxies, and network changes
   can change the source address AWS observes. Have the owner obtain/approve CIDRs;
   this runbook does not discover public addresses automatically.
@@ -222,7 +281,13 @@ Do not proceed if validation fails, or broaden ranges to bypass a denied request
 
 ## Future redeployment procedure — separate authorization required
 
-From the repository root, with the approved CIDRs still in the terminal environment:
+For future redeployments, retain the stack's existing parameter values, especially
+the complete `AllowedSourceCidrs` list; do not substitute new defaults or CIDRs. The
+command below is a future procedure, not authorization to repeat the completed
+IPv4-only deployment. The prebuilt JAR must
+match the intended backend baseline.
+
+From the repository root, with the unchanged approved CIDRs still in the terminal environment:
 
 ```sh
 : "${EV_APPROVED_CIDRS:?Supply and validate approved CIDRs first}"
@@ -324,9 +389,10 @@ python3 scripts/smoke-test.py --api-url "$EV_API_URL" --expect-denied
 
 Expect 403 with no capsule created. Do not simulate the source with X-Forwarded-For:
 the policy checks AWS's `aws:SourceIp`. If a second network is unavailable, mark this
-check pending. Also verify a browser on approved IPv4/IPv6 networks and confirm that
-an unlisted address family/network is blocked. Origin header checks alone are not a
-browser integration test or an IP-policy enforcement test.
+check pending. After the IPv4-only update, verify a browser on the approved IPv4
+network and confirm that an unapproved IPv4 network is denied. IPv6 connectivity
+is not expected; the earlier IPv6 denial observations are historical results. Origin
+header checks alone are not a browser integration test or an IP-policy enforcement test.
 
 If an operation fails or POST has an uncertain result, retain the run marker/ID, inspect
 the stack and logs, and stop before retrying or changing access ranges. Throttles and
@@ -414,4 +480,6 @@ conflict; stop and review ownership instead.
 Sprint 1 deployment and Batch 5B backend verification are complete. Future deployment,
 artifact uploads, change sets, additional capsule creations, and cleanup require separate
 authorization. No AWS action follows automatically from this document or local validation.
-Browser integration and unapproved-network denial remain unverified as recorded above.
+Batch 0 Chrome creation and retrieval are verified as reported above. Safari preflight
+403 and Developer B's unverified network access remain limitations. No further AWS
+actions are authorized by this documentation update.

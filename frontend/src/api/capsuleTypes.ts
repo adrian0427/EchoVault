@@ -1,3 +1,7 @@
+export type DemoUser = 'user1' | 'user2'
+
+export type CapsuleStatus = 'PENDING' | 'LOCKED' | 'UNLOCKED'
+
 export type CapsuleCreateRequest = {
   title: string
   message: string
@@ -10,7 +14,7 @@ export type CapsuleCreateResponse = {
   title: string
   recipient: string
   unlockDateTime: string
-  status: 'PENDING'
+  status: CapsuleStatus
 }
 
 export type ReceivedCapsule = {
@@ -18,5 +22,5 @@ export type ReceivedCapsule = {
   title: string
   sender: string
   unlockDateTime: string
-  status: 'PENDING' | 'LOCKED' | 'UNLOCKED'
+  status: CapsuleStatus
 }

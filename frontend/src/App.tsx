@@ -1,7 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createCapsule, getReceivedCapsules } from './api/capsuleApi'
-import type { CapsuleCreateRequest, ReceivedCapsule } from './api/capsuleTypes'
+import type {
+  CapsuleCreateRequest,
+  DemoUser,
+  ReceivedCapsule,
+} from './api/capsuleTypes'
 import ReceivedCapsules from './components/ReceivedCapsules'
 
 type FormErrors = {
@@ -19,8 +23,6 @@ function getLocalDateTime() {
   return localTime.toISOString().slice(0, 16)
 }
 
-type DemoUser = 'user1' | 'user2'
-
 function App() {
   const [title, setTitle] = useState('')
   const [message, setMessage] = useState('')
@@ -37,13 +39,15 @@ function App() {
   const [successMessage, setSuccessMessage] = useState('')
   const [apiError, setApiError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [simulateFailure, setSimulateFailure] = useState(false)
   const [activeView, setActiveView] = useState<'create' | 'received'>('create')
   const [activeDemoUser, setActiveDemoUser] = useState<DemoUser>('user1')
   const [receivedCapsules, setReceivedCapsules] = useState<ReceivedCapsule[]>([])
   const [isLoadingCapsules, setIsLoadingCapsules] = useState(false)
   const [capsuleLoadError, setCapsuleLoadError] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
+
+  // A user1 → user2 → user1 switch still invalidates earlier POST results.
+  const accountGeneration = useRef(0)
 
   const minimumUnlockDateTime = getLocalDateTime()
 
@@ -55,6 +59,7 @@ function App() {
     let isActive = true
 
     async function loadCapsules() {
+      setReceivedCapsules([])
       setIsLoadingCapsules(true)
       setCapsuleLoadError('')
 
@@ -133,22 +138,28 @@ function App() {
       unlockDateTime: new Date(unlockDateTime).toISOString(),
     }
 
+    const submissionGeneration = accountGeneration.current
     setIsSubmitting(true)
 
     try {
-      const response = await createCapsule(request, simulateFailure)
+      const response = await createCapsule(request, activeDemoUser)
+
+      if (submissionGeneration !== accountGeneration.current) return
 
       setSuccessMessage(
         `Capsule created successfully! ID: ${response.id} | Status: ${response.status}`,
       )
     } catch (error) {
+      if (submissionGeneration !== accountGeneration.current) return
       if (error instanceof Error) {
         setApiError(error.message)
       } else {
         setApiError('Something went wrong. Please try again.')
       }
     } finally {
-      setIsSubmitting(false)
+      if (submissionGeneration === accountGeneration.current) {
+        setIsSubmitting(false)
+      }
     }
   }
 
@@ -175,9 +186,23 @@ function App() {
           <select
             id="demoUser"
             value={activeDemoUser}
-            onChange={(event) =>
+            onChange={(event) => {
+              accountGeneration.current += 1
               setActiveDemoUser(event.target.value as DemoUser)
-            }
+              setReceivedCapsules([])
+              setCapsuleLoadError('')
+              setIsLoadingCapsules(activeView === 'received')
+              setSuccessMessage('')
+              setApiError('')
+              setIsSubmitting(false)
+              setTitle('')
+              setMessage('')
+              setRecipient('')
+              setUnlockDateTime('')
+              setErrors({
+                title: '', message: '', recipient: '', unlockDateTime: '',
+              })
+            }}
             className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3"
           >
             <option value="user1">Demo User 1</option>
@@ -330,17 +355,6 @@ function App() {
               Your recipient will be able to open this capsule after the
               selected date and time.
             </p>
-          </div>
-
-          <div className="rounded-lg border border-dashed border-slate-300 p-4">
-            <label className="flex items-center gap-2 text-sm text-slate-600">
-              <input
-                type="checkbox"
-                checked={simulateFailure}
-                onChange={(event) => setSimulateFailure(event.target.checked)}
-              />
-              Simulate API failure (testing only)
-            </label>
           </div>
 
           {successMessage && (
