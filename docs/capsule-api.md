@@ -1,19 +1,31 @@
 # EchoVault capsule API
 
-Sprint 1 creation and recipient metadata listing are deployed in AWS `us-east-2` and
-passed Batch 5B live backend verification at commit `b1bb9c2`. Deployment evidence,
-safeguards, repeat-verification procedures, and cleanup proposals are documented in
-[the deployment runbook](deployment-runbook.md).
+Sprint 2 scheduled creation and recipient metadata listing are deployed in AWS
+`us-east-2` at source commit `676dd19`. Successful creation returns HTTP 201 with
+`LOCKED` after schedule and conditional persistence confirmation. The temporary target
+logs invocation only; actual unlocking remains Sprint 3 work. See the durable
+[Sprint 2 verification record](sprint-2-verification.md) and
+[deployment runbook](deployment-runbook.md).
 
-## Deployment verification summary
+## Current Sprint 2 verification
 
-Batch 5B verified CloudFormation stack `echovault-dev` in `UPDATE_COMPLETE`, both Java 21
+Batch 5B deployed the reviewed change set with `UPDATE_COMPLETE`, retained the original
+API/table/GSI identities, and verified all three Lambda code hashes and scoped IAM.
+Batch 5C created one synthetic capsule, observed the matching scheduled invocation,
+confirmed automatic schedule deletion and final LOCKED state. GET and GET/POST OPTIONS
+returned HTTP 200. The verified backend build passed **488 tests**, zero failures,
+errors or skips; this documentation closeout did not rerun tests or access AWS.
+Browser scheduled creation and Developer B's network access remain unverified.
+
+## Deployment verification summary (historical Sprint 1)
+
+Sprint 1 Batch 5B verified CloudFormation stack `echovault-dev` in `UPDATE_COMPLETE`, both Java 21
 Lambda functions, and the active `echovault-capsules-dev` table and `recipientId-index` GSI.
 Live POST returned HTTP 201 with a UUID v4 and `PENDING`; all eight persisted attributes
 matched. GET returned HTTP 200 with the exact metadata fields, recipient isolation,
 empty-list behavior, and private message exclusion. Invalid requests and HTTP-level
 GET/POST CORS preflights passed. Seven-day log retention was verified; observed logs
-contained no synthetic private message. Latest existing automated test reports show
+contained no synthetic private message. At that checkpoint, automated test reports showed
 **293 passing tests, zero failures/errors/skips**; tests were not rerun for this cleanup.
 
 The initial empty `ExclusiveStartKey` serialization defect was corrected and regression
@@ -47,8 +59,8 @@ POST is never automatically retried and never falls back to the mock. A network 
 can leave creation outcome uncertain. The mock module remains available for isolated tests.
 
 Creation confirmation accepts `PENDING`, `LOCKED`, and `UNLOCKED`, preserving the existing
-five-field response. The deployed creation implementation currently returns `PENDING`;
-future scheduling can return `LOCKED` without a frontend change. Listing renders all
+five-field response. Current deployed creation returns `LOCKED` after scheduling;
+the earlier Sprint 1 deployment returned `PENDING`. Listing renders all
 three statuses and retains only metadata, excluding private messages for every status.
 Account switching clears prior drafts, data, and feedback; late results cannot overwrite
 the new account's state. Already submitted POSTs can still persist for their original sender.
@@ -128,7 +140,7 @@ The manual test verified the user2/PENDING flow; automated tests cover other ide
 stale responses, and LOCKED/UNLOCKED handling. No additional capsules were created in
 this documentation update. See the [full verification record](deployment-runbook.md#batch-0-manual-browser-verification--december-7-2026-pacific-time).
 
-## Scheduled production creation (local Batch 4 implementation; not deployed)
+## Scheduled production creation (deployed Sprint 2)
 
 The scheduled service path now validates the request and a shared two-minute original
 unlock-time lead before persistence, saves PENDING, confirms scheduling, conditionally
@@ -138,19 +150,19 @@ only the effective Scheduler expression rounds upward to a UTC minute. Exactly t
 minutes is accepted. Initial insufficient lead returns 400 VALIDATION_ERROR with no
 repository or scheduler calls. Existing request-field validation is preserved.
 
-The live Sprint 1 API still returns PENDING until a separately authorized Batch 5
-deployment. Local `ProductionConfiguration` now requires SCHEDULE_GROUP_NAME,
-UNLOCK_LAMBDA_ARN, and SCHEDULER_ROLE_ARN and uses the real Scheduler adapter, with
-bounded client settings and no legacy fallback. Missing/malformed configuration fails
-safely before client construction. Listing requires no Scheduler configuration and
-cannot accidentally create capsules. The explicit legacy factory remains only for
-regression tests. No scheduling deployment or live invocation is claimed here.
+Batch 5B deployed the Batch 4 production wiring, and Batch 5C verified it live.
+`ProductionConfiguration` requires SCHEDULE_GROUP_NAME, UNLOCK_LAMBDA_ARN, and
+SCHEDULER_ROLE_ARN and uses the real Scheduler adapter with bounded client settings
+and no legacy fallback. Missing/malformed scheduling configuration fails safely before
+client construction. Listing requires no Scheduler configuration and cannot create
+capsules. The explicit legacy factory remains only for regression tests.
 
 **The Sprint 2 target logs invocation only. It does not unlock capsules; completed
 schedules auto-delete, leaving demonstration capsules LOCKED with no automatic
 future Sprint 3 replay. Use synthetic content only.**
 
-The following additional errors apply to the locally tested scheduled path:
+The following errors apply to scheduled creation. Failure/ambiguous-outcome paths
+have automated coverage; live service failures were not deliberately induced:
 
 | HTTP | Code | Meaning |
 |---|---|---|
@@ -171,7 +183,7 @@ Status confirmation uses a status-only conditional update and, after a failed up
 at most one strong read of `capsuleId,status`. Only an observed LOCKED record confirms
 success; missing, UNLOCKED, malformed, or unresolved states never produce HTTP 201.
 Older PENDING records remain readable through unchanged metadata listing and are not
-automatically scheduled. See the [scheduling workflow and manual recovery procedure](capsule-scheduling.md#scheduled-creation-and-non-atomic-failures-implemented-locally).
+automatically scheduled. See the [scheduling workflow and manual recovery procedure](capsule-scheduling.md#scheduled-creation-and-non-atomic-failures).
 
 ## Create a capsule
 
@@ -211,7 +223,8 @@ Base64-encoded bodies are explicitly unsupported and return HTTP 400.
 - Message is required, nonblank, and at most 10,000 UTF-16 code units.
 - Recipient must be exactly `user1` or `user2`; self-addressed capsules are allowed.
 - Unlock time is required and must be a valid ISO-8601 timestamp with `Z` or an explicit
-  offset. It must be strictly later than the server time, including nanosecond boundaries.
+  offset. The original requested time must be at least two minutes after server time;
+  exactly two minutes is accepted, including nanosecond boundary handling.
 - The normalized UTC year must be between 0000 and 9999, inclusive. An offset that
   crosses these UTC boundaries is rejected even if its local year appears supported.
 - Text is preserved as submitted; the frontend currently trims title and message.
@@ -219,8 +232,8 @@ Base64-encoded bodies are explicitly unsupported and return HTTP 400.
 The server generates a UUID, resolves the sender exclusively from `X-Demo-User`, and
 captures one server time for validation and `createdAt`. Clients cannot provide an ID,
 sender, creation timestamp, or status in the body. Initial storage uses `PENDING`;
-the current deployed/legacy response remains `PENDING`. The local scheduled path
-returns `LOCKED` only after scheduling and status confirmation.
+the deployed response returns `LOCKED` only after scheduling and conditional status
+confirmation. Older PENDING records remain readable and are not automatically scheduled.
 
 Offsets are normalized to UTC without losing nanoseconds. DynamoDB timestamps use nine
 fractional digits for chronological string sorting. Public response timestamps use
@@ -229,8 +242,8 @@ representing exactly the same instant.
 
 ### Success
 
-Current deployed/legacy HTTP **201**, returned only after persistence succeeds
-(the local scheduled path additionally confirms scheduling/LOCKED and returns LOCKED):
+Current deployed HTTP **201**, returned only after persistence, scheduling and
+conditional LOCKED confirmation. Illustrative response (not a captured live response):
 
 ```json
 {
@@ -238,15 +251,15 @@ Current deployed/legacy HTTP **201**, returned only after persistence succeeds
   "title": "For the future",
   "recipient": "user2",
   "unlockDateTime": "2099-01-01T12:00:00.123456789Z",
-  "status": "PENDING"
+  "status": "LOCKED"
 }
 ```
 
 The response contains exactly these five fields. It never includes the private message,
 sender ID, creation time, or full stored record. Messages and request bodies are not
 logged. Diagnostic model/request output redacts the message. Time passing does not
-change `PENDING`. Scheduling integration is local Batch 3 behavior described above;
-actual unlocking remains outside this implementation.
+unlock the record: the temporary target only logs invocation. Historical Sprint 1
+creation returned PENDING; its verification results above remain historical evidence.
 
 ### Errors
 
@@ -285,7 +298,7 @@ outcome can create another capsule. A 503 does not guarantee a write never reach
 ### Example
 
 For a separately authorized creation test, choose a future timestamp. This creates
-another record; the Batch 5B synthetic record has already been created.
+another record; the Sprint 1 and Sprint 2 verification capsules are already retained.
 
 ```sh
 curl -i 'https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsules' \
@@ -342,7 +355,7 @@ for small datasets. Larger workloads will need bounded API pagination and payloa
 
 GSI reads are eventually consistent. A newly created capsule can briefly be absent from
 listing even after a successful 201 creation response. Listing does not request strong
-consistency or fall back to table scans. During Batch 5B, the synthetic capsule appeared
+consistency or fall back to table scans. During Sprint 1 Batch 5B, the synthetic capsule appeared
 on the first post-creation listing poll; this is not a propagation-time guarantee.
 
 Errors reuse the existing two-field JSON error contract and safe messages:
@@ -392,7 +405,7 @@ The JAR includes runtime dependencies and merges service-loader resources. The
 `original-echovault-backend.jar` file is the unshaded build artifact; do not deploy it.
 Java Time JSON support is unnecessary because public timestamp fields are strings.
 
-The latest existing Surefire reports contain 293 passing tests: the original 283 plus
+Historical Sprint 1 Surefire reports contained 293 passing tests: the original 283 plus
 two SDK serialization regression tests and eight storage diagnostic/privacy cases.
 `DynamoDbQuerySerializationTest` verifies omission of the first-page starting key and
 shows that an explicitly empty map serializes as `{}`. DynamoDB rejects that empty key;
@@ -404,7 +417,7 @@ and logger failure. These tests do not establish live AWS availability.
 ## Deployment configuration and verified status
 
 `infra/template.yaml` is an AWS SAM template. Its CodeUri points to the prebuilt shaded
-JAR for both functions, relative to the template. Run Maven verification before any later packaging or
+JAR for all three functions, relative to the template. Run Maven verification before any later packaging or
 deployment. No SAM source build is required for this prebuilt-artifact configuration.
 
 - Endpoint configuration: Regional, IPv4-only in both the deployed API and local template.
@@ -412,7 +425,8 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
 - `Environment`: defaults to `dev`; controls table suffix and API stage.
 - `AllowedFrontendOrigin`: defaults to `http://localhost:5173`; set the actual origin
   without a trailing slash.
-- `AllowedSourceCidrs`: unchanged required approved CIDR list, without a public default.
+- `AllowedSourceCidrs`: required approved CIDR list, without a public default. Sprint 2
+  Batch 5B preserved existing entries and added one separately approved IPv4 `/32`.
   Preserve existing values; IPv6 entries do not enable IPv6 on the IPv4-only endpoint.
   Both actual calls and OPTIONS must originate on an approved network. This restriction
   supplements the demo selector and does not authenticate a user.
@@ -420,7 +434,8 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
   observed development account quota cannot support positive reservations.
 - Lambda runtime: Java 21; handlers:
   `edu.echovault.api.CreateCapsuleHandler::handleRequest` and
-  `edu.echovault.api.ListCapsulesHandler::handleRequest`.
+  `edu.echovault.api.ListCapsulesHandler::handleRequest`, plus invocation-only
+  `edu.echovault.api.UnlockCapsuleHandler::handleRequest` (no public route).
 - `CAPSULE_TABLE_NAME`: supplied to Lambda from the table reference; required.
 - `RECIPIENT_INDEX_NAME`: supplied to the listing Lambda as `recipientId-index`; required
   only for listing. Missing listing configuration does not block creation wiring.
@@ -428,20 +443,24 @@ deployment. No SAM source build is required for this prebuilt-artifact configura
   falls back to the local development origin when this variable is absent.
 - Credentials and region come from the AWS SDK default provider chains. Lambda uses
   its execution role and AWS-provided region; no credentials belong in source files.
-- The creation role permits only DynamoDB `PutItem` on this table, plus basic Lambda
-  logging permissions supplied by SAM. It cannot read, query, or scan capsules.
+- The creation role permits `PutItem`, `UpdateItem`, and `GetItem` on the exact table,
+  scoped Scheduler CreateSchedule/GetSchedule, and exact-role PassRole restricted to
+  Scheduler. It cannot Query or Scan. The target role has basic logging only; its
+  separate Scheduler execution role can invoke only that target. See the
+  [SAM/IAM configuration](capsule-scheduling.md#sam-and-iam-configuration).
 - The listing role permits only DynamoDB `Query` on this table's exact recipient index
   ARN, plus basic Lambda logging permissions. It cannot PutItem, GetItem, or Scan.
 - Both routes share one REST API, origin configuration, and deployment JAR. Outputs
-  identify both Lambda functions; `CapsuleCreationEndpoint` is the URL for both methods.
-- Both functions use stack-managed log groups with seven-day retention and log-group
-  outputs. API methods have best-effort 5 requests/second, burst 10 throttling.
+  identify all three Lambda functions; `CapsuleCreationEndpoint` is the URL for both methods.
+- All three functions use stack-managed log groups with seven-day retention and
+  log-group outputs. Creation/listing/target timeouts are 25/20/5 seconds. API methods
+  have best-effort 5 requests/second, burst 10 throttling.
 
-Batch 5B verified deployed routing, successful Lambda writes and queries, persistence,
+Sprint 1 Batch 5B verified deployed routing, successful Lambda writes and queries, persistence,
 recipient filtering, GSI propagation for the test record, and HTTP-level CORS on success,
 errors, and preflight. Database failure responses and conditional-write behavior are
 covered by automated tests; failures and UUID collisions were not induced in this live run.
-Browser integration was pending at Batch 5B; later Batch 0 Chrome creation and
+Browser integration was pending at Sprint 1 Batch 5B; later Batch 0 Chrome creation and
 retrieval passed as reported above. Safari preflight 403 remains unresolved, and
 Developer B's network access remains unverified. Billing and MFA settings were not
 independently verified during Batch 5B.
@@ -450,12 +469,11 @@ Storage failures use Lambda's built-in logger for sanitized structured metadata,
 including operation, Lambda request ID, exception/root-cause classes, and available AWS
 error/status/request ID and retry metadata. Arbitrary exception messages, request bodies,
 items, credentials, and private contents are excluded. Three delayed searches and normal
-log review found no synthetic private contents during the Batch 5B observation window.
+log review found no synthetic private contents during the Sprint 1 Batch 5B observation window.
 No storage failure occurred in that successful run, so no live failure diagnostic was
 generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
 
 Individual message retrieval, unlocking, SQS, and notifications remain outside this
-implementation. Scheduling and PENDING-to-LOCKED confirmation are implemented locally
-through an explicit scheduled construction path and await Batch 5 deployment/live
-verification; local production wiring is complete. The retained test capsules are
-identified in the runbook; cleanup requires separate authorization.
+implementation. Scheduling and PENDING-to-LOCKED confirmation are deployed and
+live-verified; see [Sprint 2 evidence](sprint-2-verification.md). The retained test
+capsules are identified in the runbook; cleanup requires separate authorization.

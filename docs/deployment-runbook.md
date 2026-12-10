@@ -1,39 +1,49 @@
 # EchoVault development deployment runbook
 
-The Sprint 1 backend is deployed through AWS SAM as `echovault-dev` in `us-east-2`,
-using profile `echovault`. Batch 5B live backend verification passed at commit `b1bb9c2`
-on `feat/sprint-1-backend`. Deployment and the one-capsule smoke test were previously
-authorized and completed. Commands for future deployments, additional creations, and
-cleanup below are procedures requiring separate authorization; they are not requests
-to execute them during documentation cleanup.
+Sprint 2 scheduled creation is deployed through SAM as `echovault-dev` in
+`us-east-2`, using profile `echovault`, at source commit `676dd19`. Batch 5B deployment
+and Batch 5C scheduled invocation verification passed on December 9, 2026 Pacific
+(December 10 UTC). Historical Sprint 1 and Batch 0 records below remain checkpoint
+results. Future deployments, capsule creation and cleanup require separate authorization.
 
-## Batch 4 local implementation notice — not deployed
+## Current Sprint 2 deployment and runtime verification
 
-Local production construction now requires scheduled creation configuration and uses
-the real adapter; there is no unscheduled production fallback. The live API remains
-the previously deployed PENDING implementation until authorized Batch 5 deployment.
-The template adds the dedicated Scheduler group/execution role and invocation-only
-UnlockCapsuleFunction, required creation permissions, three environment bindings, and
-bounded SDK settings. Creation timeout is locally 25 seconds (five API calls × 3
-seconds plus 10 seconds overhead); listing remains 20 seconds and target is 5 seconds.
+Reviewed change set `samcli-deploy1796876783` reached EXECUTE_COMPLETE; stack
+UPDATE_COMPLETE. Seven resources were added, five modified, and only the obsolete
+API deployment snapshot removed. All other original physical identities, including
+API, table/GSI and existing logs, were retained. All three Lambda code hashes matched
+the approved artifact. The dedicated Scheduler group and constrained IAM were verified.
+Regional IPv4, explicit source-IP Deny, CORS and throttling were retained. One approved
+development IPv4 `/32` was added while preserving all existing CIDRs; no addresses are
+recorded here. GET and GET/POST OPTIONS returned HTTP 200.
 
-**The temporary target only validates and logs invocation. It never unlocks a capsule.
-Completed one-time schedules auto-delete; Sprint 2 demo capsules remain LOCKED and
-will not automatically get a Sprint 3 invocation. Use synthetic capsules only.**
+Production creation requires scheduling configuration and has no unscheduled fallback.
+Creation/listing/temporary-target timeouts are 25/20/5 seconds. The two-minute original
+requested lead is checked before persistence; only the schedule expression is rounded
+up to a UTC minute. See [production configuration](capsule-scheduling.md#batch-4-production-configuration-and-timeout-budget)
+and [SAM/IAM](capsule-scheduling.md#sam-and-iam-configuration).
 
-See [Batch 4 production configuration](capsule-scheduling.md#batch-4-production-configuration-and-timeout-budget),
-[local SAM/IAM](capsule-scheduling.md#local-sam-and-iam-configuration-not-deployed),
-and [Batch 5 procedure](capsule-scheduling.md#batch-5-verification-preparation).
-No historical evidence below establishes live scheduling; no deployment, AWS
-inspection, or live smoke test was performed for Batch 4. Review the future change set
-and teammate approval before any merge/deployment. The scheduled smoke mode is opt-in;
-legacy default retains the historical Sprint 1 procedure. No cleanup is authorized.
+Batch 5C created exactly one successful synthetic capsule:
+`6aec066e-0431-4640-8e12-fb99677da93b`, user1 → user2, HTTP 201/LOCKED.
+Requested `2026-12-10T04:51:36.184784Z`; effective schedule `2026-12-10T04:52:00Z`;
+matching invocation marker `2026-12-10T04:52:30.387Z`. GetSchedule subsequently returned
+ResourceNotFoundException, and a final strong read remained LOCKED. Recipient metadata,
+isolation, historical records, negative validation and bounded privacy checks passed.
+The scoped GSI negative-write snapshot cannot prove absolute absence of another
+base-table write. See [durable excerpts and acceptance mapping](sprint-2-verification.md).
 
-## Deployment verification summary
+**The temporary target logs invocation only. Completed schedules auto-delete, leaving
+Sprint 2 capsules LOCKED with no automatic Sprint 3 replay. Use synthetic content only.**
+
+The capsule is retained; neither deletion nor another smoke run is authorized by this
+documentation update. Browser scheduled creation and Developer B access remain
+unverified. Teammate PR approval remains pending.
+
+## Deployment verification summary (historical Sprint 1)
 
 **Sprint 1 backend verification passed:** `echovault-dev` is `UPDATE_COMPLETE` in
 `us-east-2`, with two healthy Java 21 Lambda functions and an active DynamoDB table/GSI.
-Latest existing automated reports show **293 passing tests, zero failures/errors/skips**.
+At that checkpoint, automated reports showed **293 passing tests, zero failures/errors/skips**.
 Live POST returned HTTP 201 with UUID v4/PENDING and correct eight-attribute persistence;
 GET returned HTTP 200 with exact metadata, empty-list behavior, recipient isolation, and
 private message exclusion. Validation, HTTP-level CORS preflight, seven-day log retention,
@@ -46,7 +56,7 @@ synthetic capsule remained stored. Later Batch 0 Chrome verification is recorded
 This summary and the record below can be referenced from the Sprint 1 pull request and
 issues #10, #13, #30, #31, #41 and parent stories #1 and #3. No issue closure is implied.
 
-## Verified deployment baseline
+## Verified deployment baseline (historical Sprint 1)
 
 - CloudFormation stack: `echovault-dev`, **UPDATE_COMPLETE**, all 12 application resources
   in successful creation/update states at Batch 5B inspection.
@@ -75,6 +85,7 @@ Both use `CAPSULE_TABLE_NAME=echovault-capsules-dev` and
 
 ## Batch 5B live verification record
 
+This historical **Sprint 1 Batch 5B** record is separate from Sprint 2 Batch 5B above.
 The prepared `scripts/smoke-test.py` passed during **2026-12-04 05:18:35–05:19:14 UTC**
 (December 3 in America/Los_Angeles). It created exactly one synthetic capsule and did
 not retry creation or delete data. Values of the private message were never printed.
@@ -173,8 +184,11 @@ connectivity cause, rather than missing CORS headers.
 
 For this classroom demonstration, the deployed configuration and local template specify
 `EndpointConfiguration.Type: REGIONAL` and `IpAddressType: ipv4`. Using IPv4 avoids
-the browser choosing a rotated, unapproved IPv6 source. The restrictive
-`AllowedSourceCidrs` policy, including its explicit Deny, is unchanged. Existing
+the browser choosing a rotated, unapproved IPv6 source. At the December 7 IPv4-only
+change, the restrictive
+`AllowedSourceCidrs` policy, including its explicit Deny, was unchanged. Sprint 2
+Batch 5B later preserved those CIDRs and added one separately approved IPv4 `/32`.
+Existing
 IPv6 CIDR entries may remain in the parameter; they do not enable IPv6 connectivity
 on an IPv4-only endpoint. IPv4 access still requires an approved source network;
 future IPv4 changes require the same narrow approval process.
@@ -217,13 +231,13 @@ supported by automated tests rather than this manual creation test.
 
 ## Safeguards and their limits
 
-Deployed configuration inspection confirmed one on-demand DynamoDB table/GSI, two
-Java 21 functions, and one regional REST API. No scheduling, queues, provisioned concurrency, VPC/NAT,
-paid security service, or authentication infrastructure is introduced.
+Current Sprint 2 inspection confirmed one on-demand table/GSI, three Java 21 functions,
+one Regional IPv4 REST API and the dedicated Scheduler group/execution role. No queues,
+provisioned concurrency, VPC/NAT, paid security service or real authentication was added.
 
 - API methods use a best-effort throttle of 5 requests/second with burst 10 **per
   method**. This is not an aggregate billing cap or a guarantee against every burst.
-- Two stack-managed CloudWatch log groups retain logs for seven days. API body
+- Three stack-managed CloudWatch log groups retain logs for seven days. API body
   tracing is explicitly disabled. Group names are stack-derived and supplied through
   Lambda LoggingConfig. The existing basic execution roles permit writing logs.
 - CORS defaults to the exact development origin `http://localhost:5173`.
@@ -231,7 +245,7 @@ paid security service, or authentication infrastructure is introduced.
   explicit Deny outside the approved ranges applies to every API method, including
   OPTIONS. There is no public fallback and no `/0` parameter value is allowed.
 - The deployed API and local template select an IPv4-only Regional API. Historical
-  Batch 5B verification used dual-stack. Preserve existing approved CIDRs during
+  Sprint 1 Batch 5B verification used dual-stack. Preserve existing approved CIDRs during
   future deployments; do not broaden them to bypass denials.
 - Prefer a single approved IPv4 `/32` for each demonstration network. Shared NAT ranges
   also authorize other people on that network. VPNs, proxies, and network changes
@@ -240,8 +254,9 @@ paid security service, or authentication infrastructure is introduced.
 - `PerFunctionReservedConcurrency=0` means **omit the property**, not reserve zero
   Lambda executions. The observed limit of 10 cannot support positive reservations:
   AWS requires 100 units left unreserved. Leave zero for this account. Only after a
-  separate quota review may 1 or 2 be selected for each function. Enabling two
-  reservations requires sufficient headroom for both. No quota change was requested.
+  separate quota review may 1 or 2 be selected for each function. Enabling reservations
+  for three
+  functions requires sufficient headroom for all three. No quota change was requested.
 
 CORS, IP restrictions, throttling, and concurrency controls are not authenticated
 user identity. Anyone on an approved network can select either demo user. Use only
@@ -259,7 +274,7 @@ sam validate --lint --template-file infra/template.yaml --profile echovault --re
 ```
 
 Run `mvn clean verify` from `backend/`. The resulting artifact is
-`backend/target/echovault-backend.jar`. **`sam build` is not required**: both CodeUri
+`backend/target/echovault-backend.jar`. **`sam build` is not required**: all three CodeUri
 values point to this prebuilt shaded JAR relative to `infra/template.yaml`.
 
 If browser credentials expire, the owner must run `aws login --profile echovault`
@@ -306,7 +321,7 @@ Do not proceed if validation fails, or broaden ranges to bypass a denied request
 For future redeployments, retain the stack's existing parameter values, especially
 the complete `AllowedSourceCidrs` list; do not substitute new defaults or CIDRs. The
 command below is a future procedure, not authorization to repeat the completed
-IPv4-only deployment. The prebuilt JAR must
+Sprint 2 deployment. The prebuilt JAR must
 match the intended backend baseline.
 
 From the repository root, with the unchanged approved CIDRs still in the terminal environment:
@@ -352,13 +367,14 @@ Historical deployed application resources: table and GSI, two functions, two exe
 Lambda invocation permissions, one REST API with GET/POST and generated OPTIONS,
 API deployment/stage, and two log groups. The bootstrap bucket/stack is separate.
 No table/index schema or replacement change was introduced during runtime remediation.
-The local Batch 4 template additionally expects a Scheduler group/execution role,
-third Lambda and its logging role/log group, and asynchronous invocation config.
-Do not treat the historical resource count as the expected Batch 4 change set.
+The deployed Sprint 2 stack additionally contains the Scheduler group/execution role,
+third Lambda and its logging role/log group, and asynchronous invocation configuration.
+Do not use the historical Sprint 1 resource count to review a future change set.
 
 ## Repeat inspection and smoke-test procedure
 
-Batch 5B results are recorded above. Rerunning the full smoke script creates another
+Sprint 1 Batch 5B and Sprint 2 Batch 5B/5C results are recorded above. Rerunning the
+full smoke script creates another
 capsule and requires new authorization; no repeat execution is part of this cleanup.
 
 Inspect stack status and outputs:
@@ -378,19 +394,23 @@ EV_API_URL='https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev/api/capsu
 After separate live-test authorization, from an approved network:
 
 ```sh
-python3 scripts/smoke-test.py --api-url "$EV_API_URL"
+python3 scripts/smoke-test.py --api-url "$EV_API_URL" --creation-mode scheduled --unlock-delay-seconds 300
 ```
 
 Use `--expect-empty` **only for a verified fresh recipient dataset**. On reruns, omit
 it; existing records are valid and must not be deleted just to obtain an empty array.
 The script defaults to profile `echovault`, region `us-east-2`, stack `echovault-dev`,
-and the development origin. It creates exactly one synthetic capsule and prints its
+and the development origin. Its legacy default is for historical Sprint 1 verification;
+use the explicit scheduled mode above for the current deployment. It creates exactly
+one successful synthetic capsule plus negative validation requests and prints its
 ID for later conditional cleanup. It does not delete data or blindly retry POST.
 
-Checks performed by the script (passed during Batch 5B):
+Checks performed by scheduled mode (passed during Sprint 2 Batch 5C; the historical
+Sprint 1 run above used legacy mode):
 
 1. GET user2 returns 200 and an array; asserts `[]` only with `--expect-empty`.
-2. POST user1 → user2 returns 201, UUID, PENDING, and exact creation response fields.
+2. POST user1 → user2 returns 201, canonical UUID, LOCKED and exact creation fields;
+   GetSchedule checks deterministic identity, target/role, UTC minute, retries and DELETE.
 3. Strongly consistent operator CLI GetItem checks all eight stored String attributes,
    including private synthetic contents, creation time, and normalized unlock time.
    Item values are captured internally, not printed. This uses operator permissions,
@@ -399,12 +419,20 @@ Checks performed by the script (passed during Batch 5B):
    It checks inclusion for user2, exclusion for user1, metadata fields, ordering, and status.
 5. All checked API responses exclude the unique full synthetic private message.
 6. Invalid/past timestamps, missing/invalid demo identity, malformed JSON, and unsupported
-   content types return 400/415 and the documented codes.
+   content types return 400/415 and the documented codes. Scheduled mode also checks
+   a near-term timestamp returns 400 VALIDATION_ERROR after a LOCKED success.
 7. OPTIONS supports both GET and POST, the configured origin, Content-Type, and X-Demo-User.
    Actual success/application error responses also have CORS and no-store headers.
-8. Three log checks with ingestion pauses search both custom groups for the unique
+8. Three log checks with ingestion pauses search all three custom groups for the unique
    private message without printing matching messages. Zero results establish only
    absence during that observation window, not proof against future logging changes.
+
+The smoke script alone does not wait for target execution. Sprint 2 Batch 5C separately
+used a bounded read-only observer, matched the CloudWatch capsule/request ID, required
+ResourceNotFoundException after execution and strongly read final LOCKED state. Durable
+[schedule and invocation excerpts](sprint-2-verification.md#actual-scheduled-invocation)
+remain available without the temporary observer files. The observer deadline was ten
+minutes after effective time; missing logs or access/auth failures did not count as success.
 
 From a genuinely **unapproved** source network, separately run the GET-only check:
 
@@ -430,6 +458,7 @@ Read-only log inspection after deployment:
 ```sh
 aws logs tail /echovault/echovault-dev/create --since 10m --profile echovault --region us-east-2
 aws logs tail /echovault/echovault-dev/list --since 10m --profile echovault --region us-east-2
+aws logs tail /echovault/echovault-dev/unlock --since 10m --profile echovault --region us-east-2
 ```
 
 Do not enable request-body tracing or paste capsule records into logs. Review normal
@@ -488,9 +517,11 @@ sam delete --stack-name echovault-dev --profile echovault --region us-east-2
 
 Keep interactive confirmation enabled. The development table has default Delete
 semantics: **all remaining capsules and the GSI are permanently deleted** with it.
-Both custom log groups explicitly use Delete policies and are removed with the stack,
+All three custom log groups explicitly use Delete policies and are removed with the stack,
 even if seven days have not elapsed. Functions, execution roles, permissions, API,
-stage, and deployment are also removed. Do not assume a failed/rolled-back deployment
+stage, deployment and Scheduler group are also removed. Review dynamic schedules
+before any separately approved teardown; no teardown is authorized here. Do not assume
+a failed/rolled-back deployment
 cleaned up every resource; inspect stack events/resources before retrying.
 
 SAM may offer to remove artifacts; inspect its prompt/output. The shared
@@ -502,8 +533,9 @@ conflict; stop and review ownership instead.
 
 ## Future action authorization
 
-Sprint 1 deployment and Batch 5B backend verification are complete. Future deployment,
-artifact uploads, change sets, additional capsule creations, and cleanup require separate
+Sprint 1 historical verification and Sprint 2 deployment/live scheduling verification
+are complete. Future deployment, artifact uploads, change sets, additional capsule
+creations, and cleanup require separate
 authorization. No AWS action follows automatically from this document or local validation.
 Batch 0 Chrome creation and retrieval are verified as reported above. Safari preflight
 403 and Developer B's unverified network access remain limitations. No further AWS
