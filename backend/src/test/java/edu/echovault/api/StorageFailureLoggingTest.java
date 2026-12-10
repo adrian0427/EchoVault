@@ -33,7 +33,7 @@ class StorageFailureLoggingTest {
     private final LambdaLogger logger = mock(LambdaLogger.class);
     private final DynamoDbClient client = mock(DynamoDbClient.class);
     private final Clock clock = Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC);
-    private final CapsuleService service = new CapsuleService(
+    private final CapsuleService service = CapsuleService.legacyUnscheduled(
             new DynamoDbCapsuleRepository(client, "test-table", "test-index"), new CapsuleCreationValidator(clock), clock);
 
     @ParameterizedTest

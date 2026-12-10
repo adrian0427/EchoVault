@@ -55,7 +55,7 @@ public final class ProductionConfiguration {
 
     private static CapsuleService compose(DynamoDbCapsuleRepository repository) {
         Clock clock = Clock.systemUTC();
-        return new CapsuleService(repository, new CapsuleCreationValidator(clock), clock);
+        return CapsuleService.legacyUnscheduled(repository, new CapsuleCreationValidator(clock), clock);
     }
 
     private static String required(Map<String, String> environment, String name) {

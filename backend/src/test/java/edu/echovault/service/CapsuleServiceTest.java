@@ -26,7 +26,7 @@ class CapsuleServiceTest {
     private static final String SECRET = "PRIVATE_MESSAGE_SENTINEL";
     private final CapsuleRepository repository = mock(CapsuleRepository.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final CapsuleService service = new CapsuleService(repository, new CapsuleCreationValidator(clock), clock);
+    private final CapsuleService service = CapsuleService.legacyUnscheduled(repository, new CapsuleCreationValidator(clock), clock);
 
     @Test
     void createsPendingCapsuleAndReturnsOnlyAfterSuccessfulPersistence() {
@@ -60,7 +60,7 @@ class CapsuleServiceTest {
         Clock advancing = mock(Clock.class);
         when(advancing.instant()).thenReturn(NOW, NOW.plusSeconds(10));
         var validator = new CapsuleCreationValidator(Clock.fixed(NOW.plusSeconds(100), ZoneOffset.UTC));
-        var consistentService = new CapsuleService(repository, validator, advancing);
+        var consistentService = CapsuleService.legacyUnscheduled(repository, validator, advancing);
         consistentService.create(new CreateCapsuleRequest("Title", SECRET, "user1", NOW.plusNanos(1).toString()), "user1");
         var capture = ArgumentCaptor.forClass(Capsule.class);
         verify(repository).save(capture.capture());
