@@ -128,7 +128,7 @@ The manual test verified the user2/PENDING flow; automated tests cover other ide
 stale responses, and LOCKED/UNLOCKED handling. No additional capsules were created in
 this documentation update. See the [full verification record](deployment-runbook.md#batch-0-manual-browser-verification--december-7-2026-pacific-time).
 
-## Batch 3 scheduled creation (local implementation; not deployed)
+## Scheduled production creation (local Batch 4 implementation; not deployed)
 
 The scheduled service path now validates the request and a shared two-minute original
 unlock-time lead before persistence, saves PENDING, confirms scheduling, conditionally
@@ -138,11 +138,17 @@ only the effective Scheduler expression rounds upward to a UTC minute. Exactly t
 minutes is accepted. Initial insufficient lead returns 400 VALIDATION_ERROR with no
 repository or scheduler calls. Existing request-field validation is preserved.
 
-The live Sprint 1 API still returns PENDING. `ProductionConfiguration` explicitly uses
-`CapsuleService.legacyUnscheduled(...)` until Batch 4 supplies the real Scheduler
-configuration/IAM and switches creation composition. A missing dependency cannot select
-that path through the scheduled constructor. No scheduling failures fall back to legacy
-success. Neither Batch 3 nor scheduling has been deployed or live-verified.
+The live Sprint 1 API still returns PENDING until a separately authorized Batch 5
+deployment. Local `ProductionConfiguration` now requires SCHEDULE_GROUP_NAME,
+UNLOCK_LAMBDA_ARN, and SCHEDULER_ROLE_ARN and uses the real Scheduler adapter, with
+bounded client settings and no legacy fallback. Missing/malformed configuration fails
+safely before client construction. Listing requires no Scheduler configuration and
+cannot accidentally create capsules. The explicit legacy factory remains only for
+regression tests. No scheduling deployment or live invocation is claimed here.
+
+**The Sprint 2 target logs invocation only. It does not unlock capsules; completed
+schedules auto-delete, leaving demonstration capsules LOCKED with no automatic
+future Sprint 3 replay. Use synthetic content only.**
 
 The following additional errors apply to the locally tested scheduled path:
 
@@ -450,5 +456,6 @@ generated. The remaining SLF4J NOP warning does not disable the built-in diagnos
 
 Individual message retrieval, unlocking, SQS, and notifications remain outside this
 implementation. Scheduling and PENDING-to-LOCKED confirmation are implemented locally
-through an explicit scheduled construction path and await Batch 4 production wiring. The retained test capsules are identified in the runbook; cleanup
-requires separate authorization.
+through an explicit scheduled construction path and await Batch 5 deployment/live
+verification; local production wiring is complete. The retained test capsules are
+identified in the runbook; cleanup requires separate authorization.

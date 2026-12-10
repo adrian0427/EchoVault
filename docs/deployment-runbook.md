@@ -7,17 +7,27 @@ authorized and completed. Commands for future deployments, additional creations,
 cleanup below are procedures requiring separate authorization; they are not requests
 to execute them during documentation cleanup.
 
-## Batch 3 local implementation notice
+## Batch 4 local implementation notice — not deployed
 
-Scheduled creation and conditional PENDING-to-LOCKED confirmation are implemented and
-tested locally, but are not deployed. ProductionConfiguration explicitly retains the
-`legacyUnscheduled` construction path; the live API still returns PENDING. Do not
-deploy the Batch 3 artifact as a scheduled release before Batch 4 adds production
-composition, schedule group/target/role configuration, bounded SDK client settings,
-and exact-table UpdateItem/GetItem plus Scheduler/PassRole permissions. See the
-[scheduling plan](capsule-scheduling.md#batch-4-permissions-and-batch-5-smoke-test-changes)
-for those requirements and the Batch 5 smoke-test assertion changes. No historical
-verification below establishes live scheduling or unlocking.
+Local production construction now requires scheduled creation configuration and uses
+the real adapter; there is no unscheduled production fallback. The live API remains
+the previously deployed PENDING implementation until authorized Batch 5 deployment.
+The template adds the dedicated Scheduler group/execution role and invocation-only
+UnlockCapsuleFunction, required creation permissions, three environment bindings, and
+bounded SDK settings. Creation timeout is locally 25 seconds (five API calls × 3
+seconds plus 10 seconds overhead); listing remains 20 seconds and target is 5 seconds.
+
+**The temporary target only validates and logs invocation. It never unlocks a capsule.
+Completed one-time schedules auto-delete; Sprint 2 demo capsules remain LOCKED and
+will not automatically get a Sprint 3 invocation. Use synthetic capsules only.**
+
+See [Batch 4 production configuration](capsule-scheduling.md#batch-4-production-configuration-and-timeout-budget),
+[local SAM/IAM](capsule-scheduling.md#local-sam-and-iam-configuration-not-deployed),
+and [Batch 5 procedure](capsule-scheduling.md#batch-5-verification-preparation).
+No historical evidence below establishes live scheduling; no deployment, AWS
+inspection, or live smoke test was performed for Batch 4. Review the future change set
+and teammate approval before any merge/deployment. The scheduled smoke mode is opt-in;
+legacy default retains the historical Sprint 1 procedure. No cleanup is authorized.
 
 ## Deployment verification summary
 
@@ -338,10 +348,13 @@ the confirmation prompt: expect only the application resources listed below. A d
 operation or unsupported Free-plan service is a blocker; do not upgrade the account or
 add keys as a workaround without separate owner authorization.
 
-Existing application resources: table and GSI, two functions, two execution roles,
+Historical deployed application resources: table and GSI, two functions, two execution roles,
 Lambda invocation permissions, one REST API with GET/POST and generated OPTIONS,
 API deployment/stage, and two log groups. The bootstrap bucket/stack is separate.
 No table/index schema or replacement change was introduced during runtime remediation.
+The local Batch 4 template additionally expects a Scheduler group/execution role,
+third Lambda and its logging role/log group, and asynchronous invocation config.
+Do not treat the historical resource count as the expected Batch 4 change set.
 
 ## Repeat inspection and smoke-test procedure
 

@@ -1,4 +1,4 @@
-# Capsule scheduling: Sprint 2 Batch 3
+# Capsule scheduling: Sprint 2 Batch 4
 
 ## Implemented checkpoint
 
@@ -16,23 +16,24 @@ scheduler)` path returns `LOCKED` only after scheduling and storage confirmation
 initial service check and the adapter's fresh final check. The creation validator's
 existing field/format rules are unchanged.
 
-**Production remains explicitly legacy and undeployed:** `ProductionConfiguration`
-uses `CapsuleService.legacyUnscheduled(...)` for both creation and listing. Its
-creation path still returns `PENDING` and uses Sprint 1 time validation. The former
-public three-argument constructor was replaced with that named factory; passing null
-to the scheduled constructor fails immediately. There is no no-op scheduler or
-fallback from failed scheduling to unscheduled success. Batch 4 must replace creation
-composition with the real adapter and required IAM/configuration before deployment.
-No Batch 3 code was deployed. Frontend, SAM, metadata behavior, IPv4-only API, and
-shared Sprint 3 contracts are preserved.
+**Batch 4 production construction is scheduled locally, not deployed.**
+`ProductionConfiguration` now requires all scheduling configuration and composes the
+real adapter. There is no unscheduled fallback. Listing uses a metadata-only service
+that cannot create capsules and never constructs Scheduler. `legacyUnscheduled` is
+retained for explicit Sprint 1 regression tests only. At the Batch 3 checkpoint it was
+still used in production construction; that historical behavior is now superseded.
+The live API remains the previously deployed PENDING implementation until Batch 5.
+
+**The temporary target only records invocation. It does not unlock. One-time schedules
+auto-delete after completion; Sprint 2 demonstration capsules remain LOCKED and will
+not automatically receive a later Sprint 3 invocation. Use synthetic capsules only.**
 
 The adapter constructor takes `SchedulerClient`, `Clock`, group name, target Lambda
 ARN, and Scheduler execution-role ARN. It never creates a client, reads environment
 variables, or closes the injected client. Group names are 1–64 AWS-safe characters;
 full Lambda ARNs are limited to 256 characters and role ARNs to 1,600. Invalid
 configuration raises a value-free `IllegalArgumentException`. These are local syntax
-checks, not proof of target existence or IAM permission. Batch 4 will configure the
-client's retries/timeouts and environment-backed production wiring.
+checks, not proof of target existence or IAM permission. Batch 4 now supplies the client bounds and environment-backed wiring described below.
 
 ## Boundary and input contract
 
@@ -119,9 +120,8 @@ examples. No deployed role or IAM policy is configured in this batch.
 The target-delivery settings above are distinct from SDK API-call retries and Lambda
 execution retries. The adapter adds no API retry loop, sleeps, or polling. It calls
 CreateSchedule at most once and GetSchedule at most once per invocation; the injected
-SDK client may internally retry those API calls. Future production wiring must bound
-SDK attempts and call/attempt timeouts separately, allowing for lead-time erosion
-inside an SDK retry. See [SDK retry configuration](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/retry-strategy.html).
+SDK client may internally retry those API calls. Production wiring now bounds SDK attempts and call/attempt timeouts separately,
+allowing for lead-time erosion inside an SDK retry. See [SDK retry configuration](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/retry-strategy.html).
 The project remains pinned to 2.33.9; do not assume current documentation's newer SDK
 defaults apply to this version. Scheduler delivery retries do not guarantee successful
 Unlock Lambda business logic.
@@ -254,7 +254,7 @@ items that lack status. No private content is fetched for reconciliation. See
 All unresolved status results become `SCHEDULING_INCOMPLETE` at the creation boundary,
 recording that scheduling was confirmed but storage was not. A conditional failure
 alone is never success. There is no second UpdateItem or custom polling loop; injected
-SDK retry/timeouts still need bounded production configuration in Batch 4.
+SDK retry/timeouts are bounded by the Batch 4 production configuration.
 
 ### Sanitized diagnostics and manual recovery
 
@@ -387,14 +387,40 @@ recovery diagnostics, and privacy/logging failure behavior. All tests are local 
 use fixed/mock clocks, mocked services, or dummy-credential clients stopped before
 transmission. No live resources were accessed, and no smoke script was run.
 
+Batch 4 baseline at `42e6616` on `feat/sprint-2-backend` was clean and passed
+**453 tests**. Final December 9, 2026 (Pacific) `mvn clean verify` passed **488 tests**,
+zero failures/errors/skips, with `BUILD SUCCESS`: **35 additional cases** (8 configuration
+cases and 27 invocation-handler cases). The existing 10 configuration cases were
+adapted for required Scheduler dependencies and metadata-only composition; existing
+validation/listing assertions remain. All other baseline suites are unchanged.
+Real client builders use dummy local credentials without sending requests; services,
+clocks, and handler logging are mocked where appropriate. Existing unchecked-test,
+Mockito self-attachment, SLF4J NOP, and Shade overlap warning categories remain;
+no new category was observed.
+
+The shaded `backend/target/echovault-backend.jar` is **17,266,727 bytes**, SHA-256:
+
+```text
+592db0029d287b66edf05863e80f7e31987a173adbe4e3f760f16b8d7f7adc35
+```
+
+JAR inspection confirmed CreateCapsuleHandler, ListCapsulesHandler,
+UnlockCapsuleHandler, EventBridgeScheduleService, SchedulerClient, and Scheduler
+request model classes. Local `sam validate --lint --template-file infra/template.yaml
+--region us-east-2` passed without live AWS access. The offline Python smoke-tool test
+passed both legacy and scheduled subcases, including delayed LOCKED GSI projection.
+No smoke tool was executed against AWS or the deployed API. Frontend and POM are
+unchanged. Historical verification records above remain checkpoint-specific.
+
 - **Batch 2 (implemented locally):** AWS adapter under SDK BOM 2.33.9, fixed-clock
   tests, mocked Scheduler calls, and real SDK serialization intercepted before network
   transmission with dummy credentials. No live service or credentials are required.
 - **Batch 3 (implemented locally):** Scheduled service path, shared lead-time policy,
   conditional status update/reconciliation, safe HTTP failures and diagnostics.
-  Production remains on the explicit legacy factory until Batch 4.
-- **Batch 4:** SAM resources, least-privilege IAM, and temporary Unlock Lambda;
-  separately define asynchronous failure handling without taking over notification work.
+  Production construction at that checkpoint remained on the explicit legacy factory.
+- **Batch 4 (implemented locally):** Scheduled production wiring, bounded SDK settings,
+  SAM group/roles/target, invocation-only handler, and explicit scheduled smoke mode.
+  No resources deployed; no scheduled invocation verified in AWS.
 - **Batch 5:** Separately authorized deployment and live scheduling/invocation checks.
 
 AWS service behavior was reviewed against the official links above on December 8,
@@ -402,24 +428,189 @@ AWS service behavior was reviewed against the official links above on December 8
 quotas, or live execution. Adapter behavior was tested locally only; no live AWS
 resources were accessed or modified.
 
-## Batch 4 permissions and Batch 5 smoke-test changes
+## Batch 4 production configuration and timeout budget
 
-No IAM or infrastructure changes are included in Batch 3. The future creation role
-needs existing `dynamodb:PutItem`, `dynamodb:UpdateItem`, and narrowly scoped
-`dynamodb:GetItem` on the exact capsule table, plus Scheduler `CreateSchedule` and
-`GetSchedule` permissions scoped to the project's schedule group/names. Grant
-`iam:PassRole` only for the designated Scheduler execution role, restricted to
-`scheduler.amazonaws.com`. That execution role must trust Scheduler and invoke only
-the designated Unlock Lambda. Batch 4 must configure the group/target/role, client
-retry/timeouts, and scheduled production constructor. Preserve API source restrictions,
-CORS, and the IPv4-only configuration. None of those permissions were exercised here.
+Creation requires `CAPSULE_TABLE_NAME`, `SCHEDULE_GROUP_NAME`, `UNLOCK_LAMBDA_ARN`, and
+`SCHEDULER_ROLE_ARN`. SAM supplies the latter three through Ref/GetAtt. Missing required values or
+malformed scheduling values fail before either client is constructed; HTTP returns safe 500
+INTERNAL_ERROR, with no save or legacy fallback. Listing needs only its table and
+recipient-index settings, and tolerates absent/bad Scheduler settings. Creation and
+listing caches are lazy and synchronized; SDK clients are reused for warm invocations.
+The legacy factory has no production call site. The metadata-only service rejects
+creation before validation or persistence.
 
-`scripts/smoke-test.py` was inspected, not changed or executed. After scheduled
-production deployment, Batch 5 must update the response assertion (line 96), stored
-status expectation (line 109), and recipient-list assertion (line 126) from PENDING
-to LOCKED, while preserving exact field/privacy checks and old PENDING-list support.
-Its existing one-day timestamp has sufficient initial lead; add separately authorized
-boundary checks and deterministic schedule/configuration verification. Account for GSI
-propagation and minute rounding without changing the stored timestamp. Test incomplete
-outcomes without blindly retrying POST. Live schedule invocation/unlocking checks must
-respect the temporary target's capabilities; full unlocking and notifications are Sprint 3.
+| Budget component | Implemented limit |
+|---|---|
+| Both SDK clients | Explicit StandardRetryStrategy; 2 total attempts (1 retry) per API call |
+| Attempt / total API call | 1 second / 3 seconds, including SDK retries/backoff within the call |
+| Maximum sequential creation calls | PutItem + CreateSchedule + optional GetSchedule + UpdateItem + optional GetItem = 5 calls |
+| Sequential API budget | At most 15 seconds nominally bounded by SDK call timeouts |
+| Creation Lambda | 25 seconds, increased from 20 to reserve 10 seconds for initialization/application overhead |
+| Listing / temporary target Lambda | Existing 20 seconds / 5 seconds |
+| Scheduler target delivery | 3 retries, event age 300 seconds (separate from API retries) |
+| Target Lambda asynchronous errors | 0 function-error retries, queue event age 300 seconds |
+
+SDK limits are not end-to-end latency guarantees: credential resolution, initialization,
+transport cleanup, API Gateway/network time, and listing pagination still need live
+measurement. No application-level loop retries creation. A timeout remains ambiguous
+and follows existing reconciliation/error semantics. The temporary Lambda's function
+errors are not retried; expired/exhausted events are discarded without a new queue or
+destination. Throttling/system errors can still be retried by Lambda within event age.
+Scheduler acceptance of an asynchronous invocation does not confirm handler success.
+See [SDK retries](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/retry-strategy.html)
+and [Lambda async configuration](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html).
+
+## Local SAM and IAM configuration (not deployed)
+
+The template adds `CapsuleScheduleGroup` named `echovault-${Environment}`,
+`SchedulerExecutionRole`, `UnlockCapsuleFunction`, its log group, and SAM-generated
+asynchronous invocation configuration. No static schedules or second API are added.
+Existing logical IDs, table/GSI, Regional IPv4 API, allowlist plus explicit deny,
+CORS, throttles, and disabled request tracing are preserved. Existing listing resources
+are unchanged. All function memory remains 512 MB and log retention seven days.
+Reserved concurrency still defaults to omission; the historical quota of 10 has not
+been rechecked and does not justify enabling positive reservations.
+
+| Principal / permission | Scope and purpose |
+|---|---|
+| Creation role: PutItem | Existing exact capsule table; initial PENDING persistence |
+| Creation role: UpdateItem / GetItem | Exact same table; conditional status update/minimal strong reconciliation |
+| Creation role: CreateSchedule / GetSchedule | `schedule/{dedicated-group}/echovault-*` only; registration and reconciliation |
+| Creation role: PassRole | Exact Scheduler role ARN; `iam:PassedToService=scheduler.amazonaws.com` |
+| Scheduler execution role: InvokeFunction | Exact temporary Unlock function ARN only |
+| Unlock execution role | SAM basic logging only; no DynamoDB, Scheduler, or SQS permissions |
+
+The Scheduler role trusts only `scheduler.amazonaws.com`, with exact SourceAccount
+and schedule-group SourceArn conditions. The trust ARN is the **group**, not an
+individual schedule or prefix, as required by
+[AWS confused-deputy guidance](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html).
+Identity permission ARN formats and PassRole support are documented in
+[Scheduler authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_scheduler.html).
+No UpdateSchedule/DeleteSchedule or wildcard PassRole is granted. No public Lambda
+permission, REST event, or function URL is added for the target: the designated role
+invokes it through its exact identity permission.
+
+References order group and target/logging role before Scheduler role and then creation
+composition. Neither the target nor group depends on the creation function, avoiding
+a cycle. No explicit names of existing resources or existing keys are changed; code,
+environment, role policies, and creation timeout are intended in-place updates, with
+new resources added. Only an authorized CloudFormation change set can confirm actual
+replacement effects. Deletion of the stack/group must consider its dynamic schedules;
+no cleanup is authorized here.
+
+## Temporary UnlockCapsuleHandler
+
+A RequestStreamHandler validates the actual JSON object: exactly schemaVersion integer
+1 and a canonical lowercase UUID capsuleId. Missing/extra fields, duplicate keys,
+trailing JSON, malformed inputs, and payloads exceeding 4096 bytes are rejected with
+a fixed error and no raw cause. The handler has no database/queue dependency, does
+not inspect unlock times or capsule existence, and never changes status. Duplicate
+valid deliveries may emit repeated markers; they have no capsule side effects.
+Invalid events produce Lambda function errors; runtime logs contain the fixed error,
+not input data. Missing/failed logging also fails safely. No durable failure capture
+is claimed for this temporary target.
+
+Expected marker (synthetic ID):
+
+```json
+{"event":"scheduled_invocation_received","schemaVersion":1,"capsuleId":"550e8400-e29b-41d4-a716-446655440000","phase":"invocation_only","unlockPerformed":false,"lambdaRequestId":"safe-request-id"}
+```
+
+Only validated IDs and bounded request identifiers are logged. Success means that
+invocation was recorded, **not unlocked**. Auto-deletion of the schedule alone proves
+neither invocation nor successful business execution. Sprint 3 must add authoritative
+status/time checks and conditional unlocking, with a recovery plan for existing
+LOCKED test capsules and invocation-before-LOCKED races; do not treat PENDING as
+unlockable to bypass that race. There is no automatic replay when the target's code
+is later upgraded.
+
+## Batch 5 verification preparation
+
+`scripts/smoke-test.py` keeps historical `--creation-mode legacy` as the default.
+Use explicit `--creation-mode scheduled` only after authorized scheduled deployment.
+It expects LOCKED in creation, base-table persistence, and recipient metadata;
+preserves original time; verifies the rounded schedule/target/role/input/retries;
+checks near-term HTTP 400 only after a successful LOCKED creation; and checks log
+privacy. Its bounded GSI loop waits for the LOCKED projection, including an intermediate
+PENDING result. There is no automatic POST retry or deletion. An offline unittest
+mocks HTTP, AWS subprocesses, wall time, and sleeps for both modes.
+
+After separate deployment/live-test authorization, from approved IPv4 access:
+
+```sh
+python3 scripts/smoke-test.py --api-url "$EV_API_URL" --creation-mode scheduled --unlock-delay-seconds 240
+```
+
+This creates one synthetic demonstration capsule. Keep its ID, unique title, original
+unlock timestamp, and effective UTC schedule time. The default delay remains one day;
+240 seconds is intended for an observed invocation test. Do not run scheduled mode
+against a legacy deployment or repeat a POST after an uncertain result.
+
+The tool inspects the schedule before invocation and prints group/name/log group.
+For separately authorized manual observation using the recorded ID:
+
+```sh
+aws scheduler get-schedule --group-name echovault-dev --name "echovault-$EV_CAPSULE_ID" --profile echovault --region us-east-2
+aws logs filter-log-events --log-group-name /echovault/echovault-dev/unlock --filter-pattern "\"$EV_CAPSULE_ID\"" --profile echovault --region us-east-2
+```
+
+Observe after the effective UTC minute plus delivery/ingestion time; record the matching
+marker, Lambda request ID, and observation window. If absent, mark verification pending
+and inspect safely rather than create another capsule. Check subsequent automatic
+schedule deletion separately. Record that the capsule remains LOCKED; do not claim
+unlocking, retrieval, or notifications passed. Verify real permissions, timeouts,
+partial failures, CORS/browser access, and quotas in Batch 5. None was tested live here.
+
+## Diagram updates and review evidence
+
+No versioned UML/architecture/sequence diagram artifact was found in this repository.
+The architecture diagram should add the production Scheduler client/adapter, dedicated
+group, constrained execution role, invocation-only target, and separate metadata-only
+path. The sequence diagram should show validation, PENDING save, schedule confirmation,
+conditional LOCKED update/reconciliation, and the later invocation marker without a
+LOCKED-to-UNLOCKED arrow. This Mermaid sequence models the local implementation and
+expected post-deployment interaction; it is not live verification evidence:
+
+```mermaid
+sequenceDiagram
+    participant API as Creation handler/service
+    participant DB as Capsule repository
+    participant ES as Scheduler adapter/service
+    participant T as Temporary invocation target
+    API->>DB: Save PENDING
+    API->>ES: Confirm identifier-only schedule
+    ES-->>API: Schedule confirmed
+    API->>DB: Conditionally markScheduled
+    DB-->>API: LOCKED confirmed (bounded reconciliation if needed)
+    API-->>API: Return HTTP 201 / LOCKED
+    ES-->>T: Later asynchronous invocation (after deployment)
+    Note over T: Validate event and log marker only; no status change
+```
+
+The user-directed baseline commits are b97378f (#4/#51/#61), 6ff843c
+(#4/#53/#60/#61), and 42e6616 (documentation); foundation is 33a80e7. Do not rewrite
+history to add missing references. Reference current tasks in the Batch 4 commit/PR,
+attach local checks and the future Batch 5 record, and obtain/document teammate review
+before merge. No review approval was obtained or asserted during this run. CI/GitHub
+Actions remain outside Batch 4.
+
+## Acceptance-criteria traceability (December 9, 2026)
+
+The following assessment uses the issue bodies read from GitHub, not inferred closure
+requirements. No issues were modified. `PC` = ProductionConfiguration,
+`EB` = EventBridgeScheduleService, `U` = UnlockCapsuleHandler;
+`PCT`/`UT` = their configuration/handler tests. Workflow/repository tests are
+ScheduledCapsuleServiceTest, ScheduledCreateCapsuleHandlerTest, MarkScheduledTest,
+and StatusUpdateSerializationTest. Documentation: the corresponding sections above,
+[capsule API](capsule-api.md), and [deployment runbook](deployment-runbook.md).
+
+| Issue | Implemented requirement / source | Automated evidence | Documentation | Remaining live evidence | Status recommendation |
+|---|---|---|---|---|---|
+| #4 EV-02 | ScheduleService/EB + CapsuleService/repository + PC/SAM/U cover one-time scheduling, identity/time, target, LOCKED, failures and deletion configuration | Foundation, adapter, workflow, repository, PCT/UT suites | This document throughout | Actual deployed invocation and configuration verification | Open; keep open until Batch 5 |
+| #49 interface | AWS-independent ScheduleService/Request/Exception | ScheduleRequestTest, ScheduleExceptionTest; mocked-service workflow tests | Boundary/input/failure sections | None for the interface task | Open; technical criteria met, ready for reviewed closure |
+| #51 adapter | EB maps one-time schedule, capsule ID and target | EventBridgeScheduleServiceTest, ScheduleSerializationTest | Adapter mapping/reconciliation sections | Runtime integration tracked by #4/#62 | Already closed; no status change requested |
+| #53 creation | CapsuleService confirms scheduling after PENDING save; PC now wires it | ScheduledCapsuleServiceTest, ScheduledCreateCapsuleHandlerTest, PCT | Workflow/production sections; API error contract | Scheduled deployed API success/partial outcomes | Already closed; local production wiring added here |
+| #59 IAM/target | SAM group, execution role, restricted permissions, environment and U | SAM lint plus PCT/UT | Local SAM/IAM and target sections; runbook | Issue explicitly requires target configuration verification in AWS | Open; not ready to close |
+| #60 status | Repository conditional PENDING-to-LOCKED and failure reconciliation | MarkScheduledTest, serialization and workflow suites | Conditional-status section; API | Real-table transition evidence in Batch 5 | Already closed; no status change requested |
+| #61 unit tests | Mocked scheduling, timestamp, failure, duplicate-input and privacy cases | All scheduling/workflow/configuration/target suites | Verification sections | None for this unit-test task; live evidence belongs to #62 | Open; unit-test criteria met, ready for reviewed closure |
+| #62 invocation | Handler/tooling prepared only | Local handler JSON tests do not satisfy live invocation | Batch 5 procedure; runbook | Deploy near-future test and record CloudWatch marker | Open; not ready to close |

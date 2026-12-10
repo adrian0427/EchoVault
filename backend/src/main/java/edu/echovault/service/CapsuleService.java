@@ -25,29 +25,38 @@ public final class CapsuleService {
     private final CapsuleCreationValidator validator;
     private final Clock clock;
 
+    private enum CreationMode { SCHEDULED, LEGACY, DISABLED }
+    private final CreationMode creationMode;
     private final ScheduleService scheduler;
 
     /** Scheduled creation: a missing scheduler is an error, never a legacy fallback. */
     public CapsuleService(CapsuleRepository repository, CapsuleCreationValidator validator,
                           Clock clock, ScheduleService scheduler) {
-        this(repository, validator, clock, Objects.requireNonNull(scheduler, "scheduler is required"), false);
+        this(repository, validator, clock, Objects.requireNonNull(scheduler, "scheduler is required"), CreationMode.SCHEDULED);
     }
 
-    /** Transitional Sprint 1 creation/listing composition only; remove creation use in Batch 4. */
+    /** Explicit Sprint 1 regression-test path only; never used by production configuration. */
     public static CapsuleService legacyUnscheduled(CapsuleRepository repository,
                                                    CapsuleCreationValidator validator, Clock clock) {
-        return new CapsuleService(repository, validator, clock, null, true);
+        return new CapsuleService(repository, validator, clock, null, CreationMode.LEGACY);
     }
 
     private CapsuleService(CapsuleRepository repository, CapsuleCreationValidator validator,
-                           Clock clock, ScheduleService scheduler, boolean legacy) {
+                           Clock clock, ScheduleService scheduler, CreationMode mode) {
         this.repository = Objects.requireNonNull(repository);
         this.validator = Objects.requireNonNull(validator);
         this.clock = Objects.requireNonNull(clock);
-        this.scheduler = legacy ? null : Objects.requireNonNull(scheduler);
+        this.creationMode = mode;
+        this.scheduler = mode == CreationMode.SCHEDULED ? Objects.requireNonNull(scheduler) : null;
+    }
+
+    /** Metadata-only production construction cannot accidentally create unscheduled capsules. */
+    public static CapsuleService metadataOnly(CapsuleRepository repository, Clock clock) {
+        return new CapsuleService(repository, new CapsuleCreationValidator(clock), clock, null, CreationMode.DISABLED);
     }
 
     public CreateCapsuleResponse create(CreateCapsuleRequest request, String senderId) {
+        if (creationMode == CreationMode.DISABLED) throw new IllegalStateException("Creation is unavailable in metadata-only service");
         Instant now = clock.instant();
         Instant unlockTime = validator.validate(request, senderId, now);
         if (scheduler != null && !SchedulingEligibility.isEligible(unlockTime, now)) {

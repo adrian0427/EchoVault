@@ -44,12 +44,19 @@ public final class EventBridgeScheduleService implements ScheduleService {
                                       String targetArn, String roleArn) {
         this.client = Objects.requireNonNull(client, "client is required");
         this.clock = Objects.requireNonNull(clock, "clock is required");
-        this.groupName = requireFormat(groupName, 64, "[0-9a-zA-Z_.-]+", "groupName");
-        // Full Lambda ARNs only; aliases/versions are permitted. No environment reads or AWS lookups.
-        this.targetArn = requireFormat(targetArn, 256,
+        validateConfiguration(groupName, targetArn, roleArn);
+        this.groupName = groupName;
+        this.targetArn = targetArn;
+        this.roleArn = roleArn;
+    }
+
+    /** Allows production composition to reject bad configuration before building clients. */
+    public static void validateConfiguration(String groupName, String targetArn, String roleArn) {
+        requireFormat(groupName, 64, "[0-9a-zA-Z_.-]+", "groupName");
+        requireFormat(targetArn, 256,
                 "arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[a-zA-Z0-9_.-]{1,64}(:[a-zA-Z0-9_$.-]+)?",
                 "targetArn");
-        this.roleArn = requireFormat(roleArn, 1600,
+        requireFormat(roleArn, 1600,
                 "arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@/-]+", "roleArn");
     }
 

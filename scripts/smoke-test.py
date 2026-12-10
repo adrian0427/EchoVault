@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicitly invoked, post-approval live checks. Creates one synthetic capsule; never deletes it."""
+"""Post-approval live checks: one synthetic capsule, no POST retries or deletion. Scheduled mode also submits an invalid near-term request."""
 
 import argparse
 import datetime as dt
@@ -20,7 +20,14 @@ def main():
     parser.add_argument("--origin", default="http://localhost:5173")
     parser.add_argument("--expect-empty", action="store_true", help="Use only for a verified fresh recipient dataset")
     parser.add_argument("--expect-denied", action="store_true", help="GET-only check from a genuinely unapproved network; creates no data")
+    parser.add_argument("--creation-mode", choices=("legacy", "scheduled"), default="legacy",
+                        help="legacy preserves Sprint 1 PENDING checks; scheduled expects LOCKED and inspects Scheduler")
+    parser.add_argument("--unlock-delay-seconds", type=int, default=86400,
+                        help="Future timestamp delay; use at least 180 in scheduled mode (for example 240)")
     args = parser.parse_args()
+    if args.unlock_delay_seconds < (180 if args.creation_mode == "scheduled" else 1):
+        parser.error("Unlock delay must be positive and at least 180 seconds in scheduled mode")
+    expected_status = "LOCKED" if args.creation_mode == "scheduled" else "PENDING"
     if not args.api_url.startswith("https://") or not args.api_url.endswith("/api/capsules"):
         parser.error("Use the HTTPS endpoint from the stack outputs")
 
@@ -85,7 +92,7 @@ def main():
     else:
         print("Initial recipient count:", len(initial), "(empty-array assertion not requested)")
 
-    future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)
+    future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=args.unlock_delay_seconds)
     timestamp = future.isoformat(timespec="microseconds").replace("+00:00", "Z")
     data = {"title": marker, "message": private, "recipient": "user2", "unlockDateTime": timestamp}
     created = application(request("POST", "user1", json.dumps(data), "application/json; charset=utf-8"), 201)
@@ -93,37 +100,63 @@ def main():
     capsule_id = created["id"]
     uuid.UUID(capsule_id)
     print("Created capsule ID (retain for manual cleanup):", capsule_id, flush=True)
-    check(created["status"] == "PENDING" and created["recipient"] == "user2" and created["title"] == marker,
+    check(created["status"] == expected_status and created["recipient"] == "user2" and created["title"] == marker,
           "Creation attributes mismatch")
     check(dt.datetime.fromisoformat(created["unlockDateTime"].replace("Z", "+00:00")) == future,
           "Creation response unlock time mismatch")
 
+    if args.creation_mode == "scheduled":
+        # Only after a LOCKED success confirms the scheduled API is active; do not probe
+        # near-term creation against the legacy API, where it could create another record.
+        near = dict(data, unlockDateTime=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=60)).isoformat())
+        error = application(request("POST", "user1", json.dumps(near), "application/json"), 400)
+        check(error.get("code") == "VALIDATION_ERROR", "Near-term validation mismatch")
+
     outputs = aws("cloudformation", "describe-stacks", "--stack-name", args.stack_name)["Stacks"][0]["Outputs"]
     outputs = {item["OutputKey"]: item["OutputValue"] for item in outputs}
+    if args.creation_mode == "scheduled":
+        group = outputs["CapsuleScheduleGroupName"]
+        schedule_name = "echovault-" + capsule_id
+        schedule = aws("scheduler", "get-schedule", "--group-name", group, "--name", schedule_name)
+        effective = future.replace(second=0, microsecond=0)
+        if effective != future:
+            effective += dt.timedelta(minutes=1)
+        check(schedule.get("Name") == schedule_name and schedule.get("GroupName") == group, "Schedule identity mismatch")
+        check(schedule.get("ScheduleExpression") == "at(" + effective.strftime("%Y-%m-%dT%H:%M:%S") + ")", "Effective expression mismatch")
+        check(schedule.get("ScheduleExpressionTimezone") == "UTC" and schedule.get("State") == "ENABLED", "Schedule timezone/state mismatch")
+        check(schedule.get("FlexibleTimeWindow", {}).get("Mode") == "OFF" and schedule.get("ActionAfterCompletion") == "DELETE", "Schedule window/completion mismatch")
+        target = schedule.get("Target", {})
+        check(target.get("Arn") == outputs["UnlockCapsuleFunctionArn"] and target.get("RoleArn") == outputs["SchedulerExecutionRoleArn"], "Target/role mismatch")
+        check(json.loads(target.get("Input", "null")) == {"schemaVersion": 1, "capsuleId": capsule_id}, "Target payload mismatch")
+        check(target.get("RetryPolicy") == {"MaximumRetryAttempts": 3, "MaximumEventAgeInSeconds": 300}, "Delivery retry configuration mismatch")
+        print("Schedule inspected:", group, schedule_name, "effective UTC:", effective.isoformat(), flush=True)
+        print("Observe scheduled_invocation_received in log group:", outputs["UnlockCapsuleLogGroupName"], flush=True)
+        print("Automatic schedule deletion is expected after completion. The temporary target does NOT unlock; the capsule remains LOCKED.", flush=True)
+
     item = aws("dynamodb", "get-item", "--table-name", outputs["CapsuleTableName"], "--consistent-read",
                "--key", json.dumps({"capsuleId": {"S": capsule_id}})).get("Item", {})
     check(set(item) == {"capsuleId", "senderId", "recipientId", "title", "message", "createdAt", "unlockDateTime", "status"},
           "Stored field set mismatch")
     check(all(set(value) == {"S"} for value in item.values()), "All stored attributes must be strings")
     expected = {"capsuleId": capsule_id, "senderId": "user1", "recipientId": "user2", "title": marker,
-                "message": private, "status": "PENDING",
+                "message": private, "status": expected_status,
                 "unlockDateTime": future.strftime("%Y-%m-%dT%H:%M:%S.") + f"{future.microsecond:06d}000Z"}
     check(all(item[key]["S"] == value for key, value in expected.items()), "Stored attributes mismatch")
     created_at = dt.datetime.fromisoformat(item["createdAt"]["S"].replace("Z", "+00:00"))
     check(abs((dt.datetime.now(dt.timezone.utc) - created_at).total_seconds()) < 300, "Stored creation time outside smoke-test window")
 
-    # At most 30 listing attempts, with a one-second pause between attempts.
+    # At most 30 listing attempts; wait for both creation and the status GSI projection.
     found = None
     for attempt in range(30):
         records = application(request(), 200)
         metadata(records)
         found = next((record for record in records if record["id"] == capsule_id), None)
-        if found is not None:
+        if found is not None and found["status"] == expected_status:
             break
         if attempt < 29:
             time.sleep(1)
     check(found is not None, "GSI did not expose created capsule within bounded retries")
-    check(found["sender"] == "user1" and found["title"] == marker and found["status"] == "PENDING", "Listed metadata mismatch")
+    check(found["sender"] == "user1" and found["title"] == marker and found["status"] == expected_status, "Listed metadata mismatch")
     sender_records = application(request(user="user1"), 200)
     metadata(sender_records)
     check(not any(record["id"] == capsule_id for record in sender_records), "Recipient isolation failed")
@@ -153,14 +186,17 @@ def main():
 
     # Allow ingestion time; inspect three times. Absence during this window is not a
     # proof against all future logging changes, so also review normal logs manually.
+    log_outputs = ["CreateCapsuleLogGroupName", "ListCapsulesLogGroupName"]
+    if args.creation_mode == "scheduled":
+        log_outputs.append("UnlockCapsuleLogGroupName")
     for _ in range(3):
         time.sleep(5)
-        for output_key in ("CreateCapsuleLogGroupName", "ListCapsulesLogGroupName"):
+        for output_key in log_outputs:
             result = aws("logs", "filter-log-events", "--log-group-name", outputs[output_key],
                          "--start-time", str(start_ms), "--filter-pattern", json.dumps(private))
             check(not result.get("events"), "Private synthetic contents appeared in CloudWatch logs")
     print("PASS: allowed-network API, persistence, GSI, isolation, validation, privacy-window, and CORS checks.")
-    print("Still required: denied-network check and browser checks from approved IPv4/IPv6 networks.")
+    print("Still required: denied-network/browser checks on approved IPv4 access; scheduled invocation must be verified separately.")
     print("No test data was deleted. Retain the capsule ID above for conditional cleanup.")
 
 

@@ -1,25 +1,34 @@
 package edu.echovault.config;
 
 import edu.echovault.service.CapsuleService;
+import edu.echovault.scheduling.aws.EventBridgeScheduleService;
 import edu.echovault.storage.dynamodb.DynamoDbCapsuleRepository;
 import edu.echovault.validation.CapsuleCreationValidator;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.retries.StandardRetryStrategy;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClientBuilder;
+import software.amazon.awssdk.services.scheduler.SchedulerClient;
+import software.amazon.awssdk.services.scheduler.SchedulerClientBuilder;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/** Lazy production-only composition; no SDK client exists merely from loading this class. */
+/** Lazy warm-invocation composition; listing never constructs a Scheduler client. */
 public final class ProductionConfiguration {
     private static CapsuleService service;
     private static CapsuleService listingService;
     private static DynamoDbClient client;
+    private static SchedulerClient scheduler;
 
     private ProductionConfiguration() { }
 
     public static synchronized CapsuleService capsuleService() {
         if (service == null) {
-            service = createService(System.getenv(), ProductionConfiguration::client);
+            service = createService(System.getenv(), ProductionConfiguration::client,
+                    ProductionConfiguration::scheduler, Clock.systemUTC());
         }
         return service;
     }
@@ -31,10 +40,29 @@ public final class ProductionConfiguration {
         return listingService;
     }
 
-    // Called under the synchronized service accessors; one client per warm JVM.
+    // Called under the synchronized service accessors; clients survive warm invocations.
     private static DynamoDbClient client() {
-        if (client == null) client = DynamoDbClient.builder().build();
+        if (client == null) client = dynamoBuilder().build();
         return client;
+    }
+
+    private static SchedulerClient scheduler() {
+        if (scheduler == null) scheduler = schedulerBuilder().build();
+        return scheduler;
+    }
+
+    static DynamoDbClientBuilder dynamoBuilder() {
+        return DynamoDbClient.builder().overrideConfiguration(sdkConfiguration());
+    }
+
+    static SchedulerClientBuilder schedulerBuilder() {
+        return SchedulerClient.builder().overrideConfiguration(sdkConfiguration());
+    }
+
+    static ClientOverrideConfiguration sdkConfiguration() {
+        return ClientOverrideConfiguration.builder().apiCallTimeout(Duration.ofSeconds(3))
+                .apiCallAttemptTimeout(Duration.ofSeconds(1))
+                .retryStrategy(StandardRetryStrategy.builder().maxAttempts(2).build()).build();
     }
 
     public static String allowedOrigin() {
@@ -42,27 +70,27 @@ public final class ProductionConfiguration {
         return origin == null || origin.isBlank() ? "http://localhost:5173" : origin;
     }
 
-    static CapsuleService createService(Map<String, String> environment, Supplier<DynamoDbClient> clients) {
+    static CapsuleService createService(Map<String, String> environment, Supplier<DynamoDbClient> clients,
+                                        Supplier<SchedulerClient> schedulers, Clock clock) {
         String tableName = required(environment, "CAPSULE_TABLE_NAME");
-        return compose(new DynamoDbCapsuleRepository(clients.get(), tableName));
+        String group = required(environment, "SCHEDULE_GROUP_NAME");
+        String target = required(environment, "UNLOCK_LAMBDA_ARN");
+        String role = required(environment, "SCHEDULER_ROLE_ARN");
+        EventBridgeScheduleService.validateConfiguration(group, target, role);
+        return new CapsuleService(new DynamoDbCapsuleRepository(clients.get(), tableName),
+                new CapsuleCreationValidator(clock), clock,
+                new EventBridgeScheduleService(schedulers.get(), clock, group, target, role));
     }
 
     static CapsuleService createListingService(Map<String, String> environment, Supplier<DynamoDbClient> clients) {
         String tableName = required(environment, "CAPSULE_TABLE_NAME");
         String indexName = required(environment, "RECIPIENT_INDEX_NAME");
-        return compose(new DynamoDbCapsuleRepository(clients.get(), tableName, indexName));
-    }
-
-    private static CapsuleService compose(DynamoDbCapsuleRepository repository) {
-        Clock clock = Clock.systemUTC();
-        return CapsuleService.legacyUnscheduled(repository, new CapsuleCreationValidator(clock), clock);
+        return CapsuleService.metadataOnly(new DynamoDbCapsuleRepository(clients.get(), tableName, indexName), Clock.systemUTC());
     }
 
     private static String required(Map<String, String> environment, String name) {
         String value = environment.get(name);
-        if (value == null || value.isBlank()) {
-            throw new IllegalStateException("Capsule storage configuration is missing");
-        }
+        if (value == null || value.isBlank()) throw new IllegalStateException(name + " is required");
         return value;
     }
 }
