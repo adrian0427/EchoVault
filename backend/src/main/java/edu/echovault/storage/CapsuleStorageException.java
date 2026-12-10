@@ -5,6 +5,9 @@ public final class CapsuleStorageException extends RuntimeException {
     public enum Reason {
         DUPLICATE_ID,
         DEPENDENCY_FAILURE,
+        NOT_FOUND,
+        STATE_CONFLICT,
+        OUTCOME_UNKNOWN,
         INVALID_RECORD
     }
 

@@ -35,7 +35,7 @@ class CreateCapsuleHandlerTest {
     private static final Instant NOW = Instant.parse("2030-01-01T12:00:00Z");
     private final CapsuleRepository repository = mock(CapsuleRepository.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final CapsuleService service = new CapsuleService(repository, new CapsuleCreationValidator(clock), clock);
+    private final CapsuleService service = CapsuleService.legacyUnscheduled(repository, new CapsuleCreationValidator(clock), clock);
     private final CreateCapsuleHandler handler = new CreateCapsuleHandler(service,
             new DemoUserResolver(), new ApiResponses(ORIGIN));
 

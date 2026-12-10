@@ -1,6 +1,6 @@
 package edu.echovault.model;
 
-/** Sprint 1 creation uses PENDING; later states do not imply implemented transitions. */
+/** Scheduled creation confirms PENDING-to-LOCKED; unlocking remains a later workflow. */
 public enum CapsuleStatus {
     PENDING,
     LOCKED,
