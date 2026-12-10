@@ -7,6 +7,18 @@ authorized and completed. Commands for future deployments, additional creations,
 cleanup below are procedures requiring separate authorization; they are not requests
 to execute them during documentation cleanup.
 
+## Batch 3 local implementation notice
+
+Scheduled creation and conditional PENDING-to-LOCKED confirmation are implemented and
+tested locally, but are not deployed. ProductionConfiguration explicitly retains the
+`legacyUnscheduled` construction path; the live API still returns PENDING. Do not
+deploy the Batch 3 artifact as a scheduled release before Batch 4 adds production
+composition, schedule group/target/role configuration, bounded SDK client settings,
+and exact-table UpdateItem/GetItem plus Scheduler/PassRole permissions. See the
+[scheduling plan](capsule-scheduling.md#batch-4-permissions-and-batch-5-smoke-test-changes)
+for those requirements and the Batch 5 smoke-test assertion changes. No historical
+verification below establishes live scheduling or unlocking.
+
 ## Deployment verification summary
 
 **Sprint 1 backend verification passed:** `echovault-dev` is `UPDATE_COMPLETE` in

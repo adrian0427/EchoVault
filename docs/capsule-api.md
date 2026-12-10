@@ -128,6 +128,45 @@ The manual test verified the user2/PENDING flow; automated tests cover other ide
 stale responses, and LOCKED/UNLOCKED handling. No additional capsules were created in
 this documentation update. See the [full verification record](deployment-runbook.md#batch-0-manual-browser-verification--december-7-2026-pacific-time).
 
+## Batch 3 scheduled creation (local implementation; not deployed)
+
+The scheduled service path now validates the request and a shared two-minute original
+unlock-time lead before persistence, saves PENDING, confirms scheduling, conditionally
+marks the existing PENDING record LOCKED, and returns HTTP 201. The five public fields
+are unchanged; its successful status is LOCKED. Original timestamp precision is retained;
+only the effective Scheduler expression rounds upward to a UTC minute. Exactly two
+minutes is accepted. Initial insufficient lead returns 400 VALIDATION_ERROR with no
+repository or scheduler calls. Existing request-field validation is preserved.
+
+The live Sprint 1 API still returns PENDING. `ProductionConfiguration` explicitly uses
+`CapsuleService.legacyUnscheduled(...)` until Batch 4 supplies the real Scheduler
+configuration/IAM and switches creation composition. A missing dependency cannot select
+that path through the scheduled constructor. No scheduling failures fall back to legacy
+success. Neither Batch 3 nor scheduling has been deployed or live-verified.
+
+The following additional errors apply to the locally tested scheduled path:
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | Original unlock timestamp has less than two minutes of lead at initial validation; nothing is saved |
+| 503 | `SCHEDULING_FAILED` | Initial save succeeded, but scheduling failed or lost eligibility after saving; status is not marked LOCKED |
+| 503 | `SCHEDULING_OUTCOME_UNKNOWN` | Initial save succeeded, but whether the schedule exists could not be established |
+| 503 | `SCHEDULING_INCOMPLETE` | Scheduling was confirmed, but persisted LOCKED status could not be confirmed |
+
+Each post-save error retains the `{code,message}` shape and explains that a capsule
+may already have been saved and users should check records before creating another.
+No private fields, recipient details, raw AWS errors, or stack traces are exposed.
+CORS, JSON Content-Type, and `Cache-Control: no-store` remain unchanged. An initial
+storage error retains existing semantics; an uncertain write does not prove absence.
+There is no client idempotency key, automatic POST retry, compensating deletion, or
+full automated recovery.
+
+Status confirmation uses a status-only conditional update and, after a failed update,
+at most one strong read of `capsuleId,status`. Only an observed LOCKED record confirms
+success; missing, UNLOCKED, malformed, or unresolved states never produce HTTP 201.
+Older PENDING records remain readable through unchanged metadata listing and are not
+automatically scheduled. See the [scheduling workflow and manual recovery procedure](capsule-scheduling.md#scheduled-creation-and-non-atomic-failures-implemented-locally).
+
 ## Create a capsule
 
 `POST /api/capsules`
@@ -173,7 +212,9 @@ Base64-encoded bodies are explicitly unsupported and return HTTP 400.
 
 The server generates a UUID, resolves the sender exclusively from `X-Demo-User`, and
 captures one server time for validation and `createdAt`. Clients cannot provide an ID,
-sender, creation timestamp, or status in the body. New capsules always use `PENDING`.
+sender, creation timestamp, or status in the body. Initial storage uses `PENDING`;
+the current deployed/legacy response remains `PENDING`. The local scheduled path
+returns `LOCKED` only after scheduling and status confirmation.
 
 Offsets are normalized to UTC without losing nanoseconds. DynamoDB timestamps use nine
 fractional digits for chronological string sorting. Public response timestamps use
@@ -182,7 +223,8 @@ representing exactly the same instant.
 
 ### Success
 
-HTTP **201**, returned only after persistence succeeds:
+Current deployed/legacy HTTP **201**, returned only after persistence succeeds
+(the local scheduled path additionally confirms scheduling/LOCKED and returns LOCKED):
 
 ```json
 {
@@ -197,7 +239,8 @@ HTTP **201**, returned only after persistence succeeds:
 The response contains exactly these five fields. It never includes the private message,
 sender ID, creation time, or full stored record. Messages and request bodies are not
 logged. Diagnostic model/request output redacts the message. Time passing does not
-change `PENDING`; scheduling and unlocking are outside this batch.
+change `PENDING`. Scheduling integration is local Batch 3 behavior described above;
+actual unlocking remains outside this implementation.
 
 ### Errors
 
@@ -405,6 +448,7 @@ log review found no synthetic private contents during the Batch 5B observation w
 No storage failure occurred in that successful run, so no live failure diagnostic was
 generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
 
-Individual message retrieval, unlocking, scheduling, SQS, and notifications remain outside
-this implementation. The retained test capsules are identified in the runbook; cleanup
+Individual message retrieval, unlocking, SQS, and notifications remain outside this
+implementation. Scheduling and PENDING-to-LOCKED confirmation are implemented locally
+through an explicit scheduled construction path and await Batch 4 production wiring. The retained test capsules are identified in the runbook; cleanup
 requires separate authorization.
