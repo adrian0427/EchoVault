@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: EchoVault Sprint 1 capsule persistence, creation, and metadata API.
+Description: EchoVault Sprint 2 scheduled creation, metadata API, and invocation-only unlock target.
 
 Parameters:
   Environment:
@@ -95,7 +95,7 @@ Resources:
       Handler: edu.echovault.api.CreateCapsuleHandler::handleRequest
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
-      Timeout: 20
+      Timeout: 25
       ReservedConcurrentExecutions:
         Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
       LoggingConfig:
@@ -107,15 +107,37 @@ Resources:
             Ref: CapsuleTable
           ALLOWED_FRONTEND_ORIGIN:
             Ref: AllowedFrontendOrigin
+          SCHEDULE_GROUP_NAME:
+            Ref: CapsuleScheduleGroup
+          UNLOCK_LAMBDA_ARN:
+            Fn::GetAtt: [UnlockCapsuleFunction, Arn]
+          SCHEDULER_ROLE_ARN:
+            Fn::GetAtt: [SchedulerExecutionRole, Arn]
       # SAM's generated execution role also includes AWSLambdaBasicExecutionRole
-      # for Lambda logging. This inline policy grants only the required table write.
+      # for Lambda logging. Inline policies scope creation and reconciliation to this project.
       Policies:
         - Version: '2012-10-17'
           Statement:
             - Effect: Allow
-              Action: dynamodb:PutItem
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:GetItem
               Resource:
                 Fn::GetAtt: [CapsuleTable, Arn]
+            - Effect: Allow
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:GetSchedule
+              Resource:
+                Fn::Sub: arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${CapsuleScheduleGroup}/echovault-*
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource:
+                Fn::GetAtt: [SchedulerExecutionRole, Arn]
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
       Events:
         CreateCapsule:
           Type: Api
@@ -161,6 +183,65 @@ Resources:
               Ref: CapsuleApi
             Path: /api/capsules
             Method: get
+
+  CapsuleScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name:
+        Fn::Sub: echovault-${Environment}
+
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+                aws:SourceArn:
+                  Fn::GetAtt: [CapsuleScheduleGroup, Arn]
+      Policies:
+        - PolicyName: InvokeUnlockTarget
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  Fn::GetAtt: [UnlockCapsuleFunction, Arn]
+
+  UnlockCapsuleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.UnlockCapsuleHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 5
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      EventInvokeConfig:
+        MaximumEventAgeInSeconds: 300
+        MaximumRetryAttempts: 0
+      LoggingConfig:
+        LogGroup:
+          Ref: UnlockCapsuleLogGroup
+      # SAM's generated role grants basic logging only. No database or queue access.
+
+  UnlockCapsuleLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/unlock
+      RetentionInDays: 7
 
   CreateCapsuleLogGroup:
     Type: AWS::Logs::LogGroup
@@ -211,6 +292,24 @@ Resources:
               - status
 
 Outputs:
+  CapsuleScheduleGroupName:
+    Value:
+      Ref: CapsuleScheduleGroup
+  CapsuleScheduleGroupArn:
+    Value:
+      Fn::GetAtt: [CapsuleScheduleGroup, Arn]
+  SchedulerExecutionRoleArn:
+    Value:
+      Fn::GetAtt: [SchedulerExecutionRole, Arn]
+  UnlockCapsuleFunctionName:
+    Value:
+      Ref: UnlockCapsuleFunction
+  UnlockCapsuleFunctionArn:
+    Value:
+      Fn::GetAtt: [UnlockCapsuleFunction, Arn]
+  UnlockCapsuleLogGroupName:
+    Value:
+      Ref: UnlockCapsuleLogGroup
   CreateCapsuleLogGroupName:
     Description: Stack-managed creation logs; seven-day retention, deleted with stack.
     Value:

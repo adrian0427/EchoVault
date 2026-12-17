@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import edu.echovault.api.dto.CreateCapsuleRequest;
 import edu.echovault.config.ProductionConfiguration;
 import edu.echovault.service.CapsuleService;
+import edu.echovault.service.CapsuleCreationException;
 import edu.echovault.storage.CapsuleStorageException;
 import edu.echovault.validation.CapsuleValidationException;
 
@@ -70,6 +71,9 @@ public final class CreateCapsuleHandler implements
             return responses.json(201, services.get().create(request, senderId));
         } catch (CapsuleValidationException exception) {
             return responses.error(400, "VALIDATION_ERROR", exception.getMessage());
+        } catch (CapsuleCreationException exception) {
+            SchedulingFailureLogger.log(context, exception);
+            return responses.error(503, exception.kind().name(), exception.getMessage());
         } catch (CapsuleStorageException exception) {
             StorageFailureLogger.log(context, "PutItem", exception);
             return responses.storageFailure(exception);

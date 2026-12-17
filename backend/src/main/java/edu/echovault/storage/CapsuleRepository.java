@@ -18,6 +18,17 @@ public interface CapsuleRepository {
     void save(Capsule capsule);
 
     /**
+     * Confirms PENDING-to-LOCKED with a conditional status-only update. Normal return
+     * confirms LOCKED, including a bounded reconciliation of a lost update response.
+     * Never creates a missing record or downgrades UNLOCKED. Failure must not be
+     * interpreted as proof the update did not commit.
+     *
+     * @throws IllegalArgumentException if capsuleId is missing/blank
+     * @throws CapsuleStorageException for missing/conflicting/malformed state or unknown outcome
+     */
+    void markScheduled(String capsuleId);
+
+    /**
      * Retrieves a complete stored capsule, including its private message, for internal use.
      * This operation does not authorize access and is not a metadata listing operation.
      *

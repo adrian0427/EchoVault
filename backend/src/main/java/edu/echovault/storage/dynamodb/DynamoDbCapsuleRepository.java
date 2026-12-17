@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedExce
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -80,6 +81,49 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
             throw sdkFailure(DUPLICATE_ID, "Capsule ID already exists", exception);
         } catch (SdkException exception) {
             throw sdkFailure(DEPENDENCY_FAILURE, "Could not save capsule", exception);
+        }
+    }
+
+    @Override
+    public void markScheduled(String capsuleId) {
+        requireText(capsuleId, "capsuleId");
+        var update = UpdateItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(capsuleId, "capsuleId")))
+                .updateExpression("SET #status = :locked")
+                .conditionExpression("attribute_exists(#id) AND #status = :pending")
+                .expressionAttributeNames(Map.of("#id", "capsuleId", "#status", "status"))
+                .expressionAttributeValues(Map.of(":pending", text("PENDING", "status"),
+                        ":locked", text("LOCKED", "status"))).build();
+        try {
+            client.updateItem(update);
+        } catch (SdkException failure) {
+            reconcileScheduled(capsuleId, failure);
+        }
+    }
+
+    private void reconcileScheduled(String capsuleId, SdkException updateFailure) {
+        var read = GetItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(capsuleId, "capsuleId")))
+                .consistentRead(true).projectionExpression("#id, #status")
+                .expressionAttributeNames(Map.of("#id", "capsuleId", "#status", "status")).build();
+        Map<String, AttributeValue> item;
+        try {
+            item = client.getItem(read).item();
+        } catch (SdkException failure) {
+            throw sdkFailure(OUTCOME_UNKNOWN, "Could not confirm scheduled capsule status", failure);
+        }
+        // Including the key distinguishes a missing item from an item missing its status.
+        if (item.isEmpty()) throw sdkFailure(NOT_FOUND, "Scheduled capsule was not found", updateFailure);
+        if (!capsuleId.equals(storedText(item, "capsuleId"))) throw invalidRecord();
+        String status = storedText(item, "status");
+        switch (status) {
+            case "LOCKED" -> { return; }
+            case "UNLOCKED" -> throw sdkFailure(STATE_CONFLICT,
+                    "Scheduled capsule status is incompatible", updateFailure);
+            case "PENDING" -> throw sdkFailure(updateFailure instanceof ConditionalCheckFailedException
+                            ? STATE_CONFLICT : OUTCOME_UNKNOWN,
+                    "Scheduled capsule status was not confirmed", updateFailure);
+            default -> throw invalidRecord();
         }
     }
 

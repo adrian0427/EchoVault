@@ -1,35 +1,112 @@
 package edu.echovault.config;
 
+import edu.echovault.api.dto.CreateCapsuleRequest;
+import edu.echovault.model.CapsuleStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
-import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
-import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.services.dynamodb.model.*;
+import software.amazon.awssdk.services.scheduler.SchedulerClient;
+import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
 
-import java.util.Collections;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ProductionConfigurationTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC);
+    private static final String TARGET = "arn:aws:lambda:us-east-2:123456789012:function:unlock";
+    private static final String ROLE = "arn:aws:iam::123456789012:role/scheduler";
+    private static Map<String, String> configuration() {
+        return new java.util.HashMap<>(Map.of("CAPSULE_TABLE_NAME", "test-table", "SCHEDULE_GROUP_NAME", "echovault-test",
+                "UNLOCK_LAMBDA_ARN", TARGET, "SCHEDULER_ROLE_ARN", ROLE));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = " ")
     void missingTableFailsBeforeAnyClientCreation(String table) {
-        assertThrows(IllegalStateException.class, () -> ProductionConfiguration.createService(
-                Collections.singletonMap("CAPSULE_TABLE_NAME", table),
-                () -> { throw new AssertionError("Client must not be constructed"); }));
+        var environment = configuration();
+        environment.put("CAPSULE_TABLE_NAME", table);
+        assertThrows(IllegalStateException.class, () -> ProductionConfiguration.createService(environment,
+                () -> { throw new AssertionError("No DynamoDB client expected"); },
+                () -> { throw new AssertionError("No Scheduler client expected"); }, CLOCK));
     }
 
     @Test
     void wiresInjectedClientWithoutCallingAws() {
         var client = mock(DynamoDbClient.class);
-        assertNotNull(ProductionConfiguration.createService(Map.of("CAPSULE_TABLE_NAME", "test-table"), () -> client));
-        verifyNoInteractions(client);
+        var scheduler = mock(SchedulerClient.class);
+        assertNotNull(ProductionConfiguration.createService(configuration(), () -> client, () -> scheduler, CLOCK));
+        verifyNoInteractions(client, scheduler);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SCHEDULE_GROUP_NAME", "UNLOCK_LAMBDA_ARN", "SCHEDULER_ROLE_ARN"})
+    void requiredConfigurationCannotFallBackToLegacy(String key) {
+        for (String missing : new String[]{null, "", " "}) {
+            var environment = configuration();
+            environment.put(key, missing);
+            var failure = assertThrows(IllegalStateException.class, () -> ProductionConfiguration.createService(environment,
+                    () -> { throw new AssertionError("No DynamoDB client expected"); },
+                    () -> { throw new AssertionError("No Scheduler client expected"); }, CLOCK));
+            assertEquals(key + " is required", failure.getMessage());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SCHEDULE_GROUP_NAME", "UNLOCK_LAMBDA_ARN", "SCHEDULER_ROLE_ARN"})
+    void malformedConfigFailsBeforeClientsAndExcludesValues(String key) {
+        var environment = configuration();
+        String secret = "PRIVATE_MESSAGE_SENTINEL credentials=secret";
+        environment.put(key, secret);
+        var failure = assertThrows(IllegalArgumentException.class, () -> ProductionConfiguration.createService(environment,
+                () -> { throw new AssertionError("No DynamoDB client expected"); },
+                () -> { throw new AssertionError("No Scheduler client expected"); }, CLOCK));
+        assertFalse(failure.toString().contains(secret));
+        assertNull(failure.getCause());
+    }
+
+    @Test
+    void composedCreationActuallySchedulesThenMarksLocked() {
+        var client = mock(DynamoDbClient.class);
+        var scheduler = mock(SchedulerClient.class);
+        var service = ProductionConfiguration.createService(configuration(), () -> client, () -> scheduler, CLOCK);
+        var response = service.create(new CreateCapsuleRequest("Title", "Private message", "user2", "2030-01-01T00:10:00Z"), "user1");
+        assertEquals(CapsuleStatus.LOCKED, response.status());
+        var create = org.mockito.ArgumentCaptor.forClass(CreateScheduleRequest.class);
+        var order = inOrder(client, scheduler);
+        order.verify(client).putItem(any(PutItemRequest.class));
+        order.verify(scheduler).createSchedule(create.capture());
+        order.verify(client).updateItem(any(UpdateItemRequest.class));
+        order.verifyNoMoreInteractions();
+        assertEquals(TARGET, create.getValue().target().arn());
+        assertEquals(ROLE, create.getValue().target().roleArn());
+        assertEquals("echovault-test", create.getValue().groupName());
+    }
+
+    @Test
+    void realClientBuildersApplyIdenticalBoundedSettingsWithoutAwsAccess() {
+        var credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("local-test", "local-test"));
+        try (var dynamo = ProductionConfiguration.dynamoBuilder().region(Region.US_EAST_2).credentialsProvider(credentials).build();
+             var scheduler = ProductionConfiguration.schedulerBuilder().region(Region.US_EAST_2).credentialsProvider(credentials).build()) {
+            for (var config : java.util.List.of(dynamo.serviceClientConfiguration().overrideConfiguration(),
+                    scheduler.serviceClientConfiguration().overrideConfiguration())) {
+                assertEquals(Duration.ofSeconds(3), config.apiCallTimeout().orElseThrow());
+                assertEquals(Duration.ofSeconds(1), config.apiCallAttemptTimeout().orElseThrow());
+                assertEquals(2, config.retryStrategy().orElseThrow().maxAttempts());
+            }
+        }
     }
 
     @ParameterizedTest
@@ -53,9 +130,11 @@ class ProductionConfigurationTest {
     @Test
     void missingListingConfigurationDoesNotPreventCreationWiring() {
         var client = mock(DynamoDbClient.class);
-        assertNotNull(ProductionConfiguration.createService(
-                Map.of("CAPSULE_TABLE_NAME", "test-table", "RECIPIENT_INDEX_NAME", " "), () -> client));
-        verifyNoInteractions(client);
+        var scheduler = mock(SchedulerClient.class);
+        var environment = configuration();
+        environment.put("RECIPIENT_INDEX_NAME", " ");
+        assertNotNull(ProductionConfiguration.createService(environment, () -> client, () -> scheduler, CLOCK));
+        verifyNoInteractions(client, scheduler);
     }
 
     @Test
@@ -63,12 +142,15 @@ class ProductionConfigurationTest {
         var client = mock(DynamoDbClient.class);
         when(client.query(any(QueryRequest.class))).thenReturn(QueryResponse.builder().build());
         var service = ProductionConfiguration.createListingService(
-                Map.of("CAPSULE_TABLE_NAME", "custom-table", "RECIPIENT_INDEX_NAME", "custom-index"), () -> client);
+                Map.of("CAPSULE_TABLE_NAME", "custom-table", "RECIPIENT_INDEX_NAME", "custom-index",
+                        "SCHEDULE_GROUP_NAME", "malformed group", "UNLOCK_LAMBDA_ARN", "invalid"), () -> client);
         verifyNoInteractions(client);
+        assertThrows(IllegalStateException.class, () -> service.create(null, "user1"));
         assertTrue(service.findMetadataByRecipient("user2").isEmpty());
-        var capture = ArgumentCaptor.forClass(QueryRequest.class);
+        var capture = org.mockito.ArgumentCaptor.forClass(QueryRequest.class);
         verify(client).query(capture.capture());
         assertEquals("custom-table", capture.getValue().tableName());
         assertEquals("custom-index", capture.getValue().indexName());
+        verifyNoMoreInteractions(client);
     }
 }
