@@ -14,7 +14,7 @@ export type CapsuleCreateResponse = {
   title: string
   recipient: string
   unlockDateTime: string
-  status: CapsuleStatus
+  status: 'PENDING'
 }
 
 export type ReceivedCapsule = {
@@ -23,4 +23,27 @@ export type ReceivedCapsule = {
   sender: string
   unlockDateTime: string
   status: CapsuleStatus
+}
+
+export type Notification = {
+  recipientId: string
+  notificationId: string
+  capsuleId: string
+  senderId: string
+  title: string
+  eventType: string
+  unlockDateTime: string
+  unlockedAt: string
+  message: string
+  createdAt: string
+}
+
+export type CapsuleDetail = {
+  id: string
+  title: string
+  message: string
+  sender: string
+  unlockDateTime: string
+  unlockedAt: string
+  status: 'UNLOCKED'
 }

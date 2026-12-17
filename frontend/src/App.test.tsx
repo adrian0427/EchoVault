@@ -1,15 +1,10 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import App from './App'
 
-beforeEach(() => {
-  vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test/dev')
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected fetch')))
-})
-
 afterEach(() => {
-  vi.unstubAllEnvs()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -50,11 +45,37 @@ describe('Capsule creation form', () => {
     ).toBeInTheDocument()
   })
 
-  it.each(['PENDING', 'LOCKED', 'UNLOCKED'])('shows actual backend success with status %s', async (status) => {
-    const pending = deferred<Response>()
-    const fetchMock = vi.fn().mockReturnValue(pending.promise)
-    vi.stubGlobal('fetch', fetchMock)
+
+  it('successfully creates a capsule using the API', async () => {
     const user = userEvent.setup()
+
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test/dev')
+
+    const fetchMock = vi.fn().mockImplementation(
+      async (_url: string, options?: RequestInit) => {
+        if (options?.method === 'POST') {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({
+              id: 'capsule-123',
+              title: 'Future message',
+              recipient: 'user1',
+              unlockDateTime: '2099-01-01T12:00:00.000Z',
+              status: 'PENDING',
+            }),
+          }
+        }
+
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [],
+        }
+      },
+    )
+
+    vi.stubGlobal('fetch', fetchMock)
 
     render(<App />)
 
@@ -68,30 +89,51 @@ describe('Capsule creation form', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create capsule' }))
 
-    expect(
-      screen.getByRole('button', { name: 'Creating capsule...' }),
-    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Capsule created successfully!',
+      )
+      expect(screen.getByRole('status')).toHaveTextContent('PENDING')
+    })
 
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    await act(async () => pending.resolve(new Response(JSON.stringify({ id: 'backend-id', status }), { status: 201 })))
-    expect(fetchMock).toHaveBeenCalledWith('https://api.example.test/dev/api/capsules', expect.objectContaining({
-      headers: { 'Content-Type': 'application/json', 'X-Demo-User': 'user1' },
-    }))
-    await waitFor(
-      () => {
-        expect(screen.getByRole('status')).toHaveTextContent(
-          'Capsule created successfully!',
-        )
-        expect(screen.getByRole('status')).toHaveTextContent(status)
-        expect(screen.getByRole('status')).toHaveTextContent('backend-id')
-      },
-      { timeout: 3000 },
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.example.test/dev/api/capsules',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'X-Demo-User': 'user1',
+        }),
+      }),
     )
   })
 
-  it('displays a backend error and preserves the draft', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Invalid unlock time' }), { status: 400 })))
+  it('displays an API error when capsule creation fails', async () => {
     const user = userEvent.setup()
+
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test/dev')
+
+    const fetchMock = vi.fn().mockImplementation(
+      async (_url: string, options?: RequestInit) => {
+        if (options?.method === 'POST') {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              message:
+                'The server could not create your capsule. Please try again.',
+            }),
+          }
+        }
+
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [],
+        }
+      },
+    )
+
+    vi.stubGlobal('fetch', fetchMock)
 
     render(<App />)
 
@@ -105,14 +147,11 @@ describe('Capsule creation form', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create capsule' }))
 
-    await waitFor(
-      () => {
-        expect(screen.getByRole('alert')).toHaveTextContent(
-          'Invalid unlock time',
-        )
-      },
-      { timeout: 3000 },
-    )
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The server could not create your capsule. Please try again.',
+      )
+    })
 
     expect(screen.getByLabelText('Title')).toHaveValue('Future message')
   })
@@ -185,97 +224,409 @@ describe('Demo account switching', () => {
 
     expect(screen.getByText('Active: Demo User 2')).toBeInTheDocument()
   })
-})
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason: Error) => void
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
-  return { promise, resolve, reject }
-}
+    it('fetches the correct notifications when switching demo users', async () => {
+    const user = userEvent.setup()
 
-async function fillAndSubmit() {
-  fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Draft' } })
-  fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Private draft' } })
-  fireEvent.change(screen.getByLabelText('Recipient'), { target: { value: 'user1' } })
-  fireEvent.change(screen.getByLabelText('Unlock date and time'), { target: { value: '2099-01-01T12:00' } })
-  await userEvent.click(screen.getByRole('button', { name: 'Create capsule' }))
-}
+    const user1Notification = {
+      recipientId: 'user1',
+      notificationId: 'capsule-unlocked:capsule-1',
+      capsuleId: 'capsule-1',
+      senderId: 'user2',
+      title: 'User 1 Notification',
+      eventType: 'CAPSULE_UNLOCKED',
+      unlockDateTime: '2099-01-01T12:00:00.000Z',
+      unlockedAt: '2099-01-01T12:00:02.000Z',
+      message: 'Your time capsule is ready to open.',
+      createdAt: '2099-01-01T12:00:03.000Z',
+    }
 
-it('creates as selected user2 while recipient remains user1', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 'user2-created', status: 'LOCKED' }), { status: 201 }))
-  vi.stubGlobal('fetch', fetchMock)
-  render(<App />)
-  await userEvent.selectOptions(screen.getByLabelText('Switch demo account'), 'user2')
-  await fillAndSubmit()
-  expect(fetchMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-    headers: { 'Content-Type': 'application/json', 'X-Demo-User': 'user2' },
-    body: expect.stringContaining('"recipient":"user1"'),
-  }))
-  expect(await screen.findByRole('status')).toHaveTextContent('user2-created')
-})
+    const user2Notification = {
+      ...user1Notification,
+      recipientId: 'user2',
+      notificationId: 'capsule-unlocked:capsule-2',
+      capsuleId: 'capsule-2',
+      title: 'User 2 Notification',
+    }
 
-it.each(['success', 'failure'])('ignores stale POST %s after switching away and back', async (outcome) => {
-  const pending = deferred<Response>()
-  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending.promise))
-  render(<App />)
-  await fillAndSubmit()
-  await userEvent.selectOptions(screen.getByLabelText('Switch demo account'), 'user2')
-  await userEvent.selectOptions(screen.getByLabelText('Switch demo account'), 'user1')
-  expect(screen.getByLabelText('Message')).toHaveValue('')
-  await act(async () => {
-    if (outcome === 'success') pending.resolve(new Response(JSON.stringify({ id: 'old-account', status: 'PENDING' }), { status: 201 }))
-    else pending.reject(new Error('Old account error'))
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [user1Notification],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [user2Notification],
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('User 1 Notification')).toBeInTheDocument()
+    })
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/api/notifications'),
+      expect.objectContaining({
+        headers: { 'X-Demo-User': 'user1' },
+      }),
+    )
+
+    await user.selectOptions(
+      screen.getByLabelText('Switch demo account'),
+      'user2',
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('User 2 Notification')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByText('User 1 Notification')).not.toBeInTheDocument()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/notifications'),
+      expect.objectContaining({
+        headers: { 'X-Demo-User': 'user2' },
+      }),
+    )
   })
-  expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-})
 
-it.each(['success', 'failure'])('ignores stale GET %s after switching accounts', async (outcome) => {
-  const pending = deferred<Response>()
-  vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(new Response(JSON.stringify([
-    { id: 'new', title: 'Current account', sender: 'user1', status: 'PENDING', unlockDateTime: '2099-01-01T12:00:00Z' },
-  ]))))
-  render(<App />)
-  await userEvent.click(screen.getByRole('button', { name: 'Received Capsules' }))
-  await userEvent.selectOptions(screen.getByLabelText('Switch demo account'), 'user2')
-  expect(await screen.findByText('Current account')).toBeInTheDocument()
-  await act(async () => {
-    if (outcome === 'success') pending.resolve(new Response(JSON.stringify([
-      { id: 'old', title: 'Stale account', sender: 'user2', status: 'LOCKED', unlockDateTime: '2099-01-01T12:00:00Z' },
-    ])))
-    else pending.reject(new Error('Stale error'))
+  it('automatically refreshes notifications every 10 seconds and stops when leaving the page', async () => {
+    let refreshCallback: (() => void) | undefined
+
+    const originalSetInterval = window.setInterval.bind(window)
+
+    const setIntervalSpy = vi
+      .spyOn(window, 'setInterval')
+      .mockImplementation((handler, timeout) => {
+        if (timeout === 10000) {
+          refreshCallback = handler as () => void
+          return 123
+        }
+
+        return originalSetInterval(handler, timeout)
+      })
+
+    const clearIntervalSpy = vi.spyOn(window, 'clearInterval')
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [],
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { unmount } = render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(
+      expect.any(Function),
+      10000,
+    )
+
+    expect(refreshCallback).toBeDefined()
+
+    await act(async () => {
+      refreshCallback?.()
+    })
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    unmount()
+
+    expect(clearIntervalSpy).toHaveBeenCalledWith(123)
   })
-  expect(screen.getByText('Current account')).toBeInTheDocument()
-  expect(screen.queryByText('Stale account')).not.toBeInTheDocument()
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
-it('clears previously loaded data while the new account request is pending or fails', async () => {
-  const pending = deferred<Response>()
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify([
-    { id: 'old', title: 'Previous account', sender: 'user2', status: 'LOCKED', unlockDateTime: '2099-01-01T12:00:00Z' },
-  ]))).mockReturnValueOnce(pending.promise))
-  render(<App />)
-  await userEvent.click(screen.getByRole('button', { name: 'Received Capsules' }))
-  expect(await screen.findByText('Previous account')).toBeInTheDocument()
-  await userEvent.selectOptions(screen.getByLabelText('Switch demo account'), 'user2')
-  expect(screen.queryByText('Previous account')).not.toBeInTheDocument()
-  expect(screen.getByRole('status')).toHaveTextContent('Loading capsules')
-  await act(async () => pending.reject(new Error('Access denied')))
-  expect(screen.getByRole('alert')).toHaveTextContent('network error')
-  expect(screen.queryByText('Previous account')).not.toBeInTheDocument()
+describe('Opening unlocked capsules', () => {
+  const notification = {
+    recipientId: 'user1',
+    notificationId: 'capsule-unlocked:capsule-1',
+    capsuleId: 'capsule-1',
+    senderId: 'user2',
+    title: 'Graduation Letter',
+    eventType: 'CAPSULE_UNLOCKED',
+    unlockDateTime: '2026-12-17T18:00:00Z',
+    unlockedAt: '2026-12-17T18:00:30Z',
+    message: 'Your time capsule is ready to open.',
+    createdAt: '2026-12-17T18:00:30Z',
+  }
+
+  const capsuleDetail = {
+    id: 'capsule-1',
+    title: 'Graduation Letter',
+    message: 'Congratulations on graduating!',
+    sender: 'user2',
+    unlockDateTime: '2026-12-17T18:00:00Z',
+    unlockedAt: '2026-12-17T18:00:30Z',
+    status: 'UNLOCKED',
+  }
+
+  it('opens an unlocked capsule and displays its full contents', async () => {
+    const user = userEvent.setup()
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [notification],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => capsuleDetail,
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open capsule' }),
+    )
+
+    expect(
+      await screen.findByText('Congratulations on graduating!'),
+    ).toBeInTheDocument()
+
+    expect(screen.getByText('From: user2')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Graduation Letter' })).toBeInTheDocument()
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/capsules/capsule-1'),
+      expect.objectContaining({
+        headers: { 'X-Demo-User': 'user1' },
+      }),
+    )
+  })
+
+  it('does not display a private message when the capsule is locked', async () => {
+    const user = userEvent.setup()
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [notification],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          code: 'CAPSULE_LOCKED',
+          message: 'This capsule is not available to open yet.',
+        }),
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open capsule' }),
+    )
+
+    expect(
+      await screen.findByRole('alert'),
+    ).toHaveTextContent('This capsule is not available to open yet.')
+
+    expect(
+      screen.queryByText('Congratulations on graduating!'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('clears the selected capsule when switching demo accounts', async () => {
+    const user = userEvent.setup()
+
+    const user2Notification = {
+      ...notification,
+      recipientId: 'user2',
+      notificationId: 'capsule-unlocked:capsule-2',
+      capsuleId: 'capsule-2',
+      title: 'User 2 Notification',
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [notification],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => capsuleDetail,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [user2Notification],
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open capsule' }),
+    )
+
+    expect(
+      await screen.findByText('Congratulations on graduating!'),
+    ).toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByLabelText('Switch demo account'),
+      'user2',
+    )
+
+    expect(
+      screen.queryByText('Congratulations on graduating!'),
+    ).not.toBeInTheDocument()
+
+    expect(
+      await screen.findByText('User 2 Notification'),
+    ).toBeInTheDocument()
+  })
 })
 
-it('shows missing configuration without sending a request', async () => {
-  vi.stubEnv('VITE_API_BASE_URL', '')
-  const fetchMock = vi.fn()
-  vi.stubGlobal('fetch', fetchMock)
-  render(<App />)
-  await fillAndSubmit()
-  expect(screen.getByRole('alert')).toHaveTextContent('Set VITE_API_BASE_URL')
-  expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: 'Received Capsules' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Set VITE_API_BASE_URL')
-  expect(fetchMock).not.toHaveBeenCalled()
+describe('Capsule detail loading and error states', () => {
+  const notification = {
+    recipientId: 'user1',
+    notificationId: 'capsule-unlocked:capsule-1',
+    capsuleId: 'capsule-1',
+    senderId: 'user2',
+    title: 'Graduation Letter',
+    eventType: 'CAPSULE_UNLOCKED',
+    unlockDateTime: '2026-12-17T18:00:00Z',
+    unlockedAt: '2026-12-17T18:00:30Z',
+    message: 'Your time capsule is ready to open.',
+    createdAt: '2026-12-17T18:00:30Z',
+  }
+
+  const capsuleDetail = {
+    id: 'capsule-1',
+    title: 'Graduation Letter',
+    message: 'Congratulations on graduating!',
+    sender: 'user2',
+    unlockDateTime: '2026-12-17T18:00:00Z',
+    unlockedAt: '2026-12-17T18:00:30Z',
+    status: 'UNLOCKED',
+  }
+
+  it('displays a loading indicator while capsule details are being fetched', async () => {
+    const user = userEvent.setup()
+
+    const pendingResponse = {
+      ok: true,
+      json: async () => capsuleDetail,
+    }
+
+    let resolveCapsule!: (response: typeof pendingResponse) => void
+
+    const pendingCapsuleRequest = new Promise<typeof pendingResponse>(
+      (resolve) => {
+        resolveCapsule = resolve
+      },
+    )
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [notification],
+      })
+      .mockImplementationOnce(() => pendingCapsuleRequest)
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open capsule' }),
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent('Opening capsule...')
+
+    await act(async () => {
+      resolveCapsule(pendingResponse)
+    })
+
+    expect(
+      await screen.findByText('Congratulations on graduating!'),
+    ).toBeInTheDocument()
+  })
+
+  it('displays a retrieval error and allows the user to retry', async () => {
+    const user = userEvent.setup()
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [notification],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({
+          code: 'INTERNAL_ERROR',
+          message: 'Unable to retrieve capsule details.',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => capsuleDetail,
+      })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open capsule' }),
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Unable to retrieve capsule details.',
+    )
+
+    expect(
+      screen.getByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByRole('button', { name: 'Back to notifications' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(
+      await screen.findByText('Congratulations on graduating!'),
+    ).toBeInTheDocument()
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
 })

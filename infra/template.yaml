@@ -243,6 +243,92 @@ Resources:
         Fn::Sub: /echovault/${AWS::StackName}/unlock
       RetentionInDays: 7
 
+  ListNotificationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.ListNotificationsHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: ListNotificationsLogGroup
+      Environment:
+        Variables:
+          NOTIFICATIONS_TABLE_NAME:
+            Ref: NotificationsTable
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                Fn::GetAtt: [NotificationsTable, Arn]
+      Events:
+        ListNotifications:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/notifications
+            Method: get
+
+  NotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.notification.NotificationSqsHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 20
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: NotificationLogGroup
+      Environment:
+        Variables:
+          NOTIFICATIONS_TABLE_NAME:
+            Ref: NotificationsTable
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                Fn::GetAtt: [NotificationsTable, Arn]
+            - Effect: Allow
+              Action:
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:GetQueueAttributes
+                - sqs:ChangeMessageVisibility
+              Resource:
+                Fn::GetAtt: [UnlockEventsQueue, Arn]
+      Events:
+        UnlockEvents:
+          Type: SQS
+          Properties:
+            Queue:
+              Fn::GetAtt: [UnlockEventsQueue, Arn]
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  NotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/notifications
+      RetentionInDays: 7
+
   CreateCapsuleLogGroup:
     Type: AWS::Logs::LogGroup
     DeletionPolicy: Delete
@@ -259,6 +345,15 @@ Resources:
     Properties:
       LogGroupName:
         Fn::Sub: /echovault/${AWS::StackName}/list
+      RetentionInDays: 7
+
+  ListNotificationsLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/list-notifications
       RetentionInDays: 7
 
   CapsuleTable:
@@ -291,6 +386,47 @@ Resources:
               - senderId
               - status
 
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: echovault-notifications-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: recipientId
+          AttributeType: S
+        - AttributeName: notificationId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: recipientId
+          KeyType: HASH
+        - AttributeName: notificationId
+          KeyType: RANGE
+
+  UnlockEventsDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: echovault-unlock-events-dlq-${Environment}
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  UnlockEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: echovault-unlock-events-${Environment}
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+            - UnlockEventsDeadLetterQueue
+            - Arn
+        maxReceiveCount: 3
+
 Outputs:
   CapsuleScheduleGroupName:
     Value:
@@ -322,6 +458,14 @@ Outputs:
     Description: Recipient metadata listing Lambda function name.
     Value:
       Ref: ListCapsulesFunction
+  ListNotificationsLogGroupName:
+    Description: Stack-managed notification listing logs; seven-day retention, deleted with stack.
+    Value:
+      Ref: ListNotificationsLogGroup
+  ListNotificationsFunctionName:
+    Description: Demo-user notification listing Lambda function name.
+    Value:
+      Ref: ListNotificationsFunction
   CapsuleCreationEndpoint:
     Description: POST endpoint; usable only after an authorized deployment.
     Value:
@@ -337,3 +481,27 @@ Outputs:
   RecipientIndexName:
     Description: Index used for recipient metadata queries.
     Value: recipientId-index
+
+  NotificationLogGroupName:
+    Description: Stack-managed notification processing logs; seven-day retention.
+    Value:
+      Ref: NotificationLogGroup
+  NotificationFunctionName:
+    Description: SQS notification-processing Lambda function name.
+    Value:
+      Ref: NotificationFunction
+  NotificationsTableName:
+    Description: Name of the notification table.
+    Value:
+      Ref: NotificationsTable
+
+  UnlockEventsQueueUrl:
+    Description: URL of the capsule-unlock event queue.
+    Value:
+      Ref: UnlockEventsQueue
+  UnlockEventsQueueArn:
+    Description: ARN of the capsule-unlock event queue.
+    Value:
+      Fn::GetAtt:
+        - UnlockEventsQueue
+        - Arn
