@@ -3,6 +3,8 @@ package edu.echovault.api;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import edu.echovault.storage.CapsuleStorageException;
+import edu.echovault.storage.NotificationStorageException;
+import edu.echovault.storage.NotificationStorageException;
 
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +40,14 @@ public final class ApiResponses {
     public APIGatewayProxyResponseEvent storageFailure(CapsuleStorageException exception) {
         if (exception.reason() == CapsuleStorageException.Reason.DEPENDENCY_FAILURE) {
             return error(503, "STORAGE_UNAVAILABLE", "Capsule storage is temporarily unavailable.");
+        }
+        return internalError();
+    }
+
+    public APIGatewayProxyResponseEvent notificationStorageFailure(NotificationStorageException exception) {
+        if (exception.reason() == NotificationStorageException.Reason.DEPENDENCY_FAILURE) {
+            return error(503, "STORAGE_UNAVAILABLE",
+                    "Notification storage is temporarily unavailable.");
         }
         return internalError();
     }
