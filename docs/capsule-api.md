@@ -17,6 +17,182 @@ returned HTTP 200. The verified backend build passed **488 tests**, zero failure
 errors or skips; this documentation closeout did not rerun tests or access AWS.
 Browser scheduled creation and Developer B's network access remain unverified.
 
+## Sprint 3 Batch 1 detail contract — local implementation, not deployed
+
+[Story #5](https://github.com/adrian0427/EchoVault/issues/5),
+[Task #68](https://github.com/adrian0427/EchoVault/issues/68),
+[Task #69](https://github.com/adrian0427/EchoVault/issues/69) and access-control coverage
+toward [Task #70](https://github.com/adrian0427/EchoVault/issues/70).
+This contract is ready for Briggs's [Task #43](https://github.com/adrian0427/EchoVault/issues/43)
+mock integration. **The route/function/template changes are local only. No Sprint 3
+AWS deployment or end-to-end verification has occurred.** Sprint 2 results below
+remain historical verified behavior; they do not establish this route exists in AWS.
+
+### Request and recipient authorization
+
+`GET /api/capsules/{capsuleId}` with exactly one valid `X-Demo-User: user1` or `user2`.
+The path ID must be a canonical lowercase UUID; no shortened groups, uppercase,
+whitespace, query/body ID override or recipient override is accepted. Header names
+are case-insensitive; duplicate/conflicting values are rejected. Matching single and
+multi-value copies from API Gateway are accepted using the existing demo resolver.
+Demo-user selection **is not production authentication**: callers on an approved
+network can select either demo user. No new identity mechanism was added.
+
+The service performs a strongly consistent base-table GetItem, never a Scan or GSI
+lookup for contents. It checks recorded recipient before inspecting status, timestamps
+or content. Missing and other-recipient records have the same 404 response. PENDING
+and LOCKED remain inaccessible even after their scheduled time passes. UNLOCKED
+with a future scheduled time returns 403. Retrieval never changes status or unlocks.
+
+### Exact detail success response
+
+HTTP **200**, exactly these seven fields. **Synthetic mock fixture**, not an observed
+AWS response or the state of a retained Sprint 2 capsule. A fixed fixture server time
+of `2026-12-17T18:01:00Z` makes this example eligible:
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "title": "Graduation Letter",
+  "message": "Congratulations on graduating!",
+  "sender": "user1",
+  "unlockDateTime": "2026-12-17T18:00:00Z",
+  "unlockedAt": "2026-12-17T18:00:30Z",
+  "status": "UNLOCKED"
+}
+```
+
+The immutable `CapsuleDetailResponse` uses public `id`/`sender` names. There is no
+recipient, createdAt or internal identifier field. UTC ISO-8601 strings preserve
+instant precision. `unlockedAt` is the authoritative stored actual transition time;
+it is never derived from current time or the scheduled time. Batch 2 must persist it.
+
+After recipient verification, an eligible UNLOCKED record must have valid createdAt,
+unlockDateTime and unlockedAt within the existing four-digit stored timestamp range.
+The service requires `createdAt <= unlockDateTime <= unlockedAt <= serverNow`.
+The scheduled-time boundary is inclusive. Missing/malformed/contradictory actual
+metadata fails safely with 500 and no message. Invalid status/content/sender fields
+also fail safely. Locked records need no unlockedAt and return 403 without exposing
+other fields. The injected Clock makes these checks deterministic.
+
+An internal `StoredCapsuleDetail` projection retains untrusted optional fields until
+ownership is checked. The existing eight-field Capsule model, creation writes and
+metadata DTO are unchanged. Historical PENDING/LOCKED records remain representable;
+legacy UNLOCKED records without valid actual-unlock metadata cannot open. Listing
+still returns only metadata for every status and ignores optional unlock metadata.
+
+### Exact detail error responses
+
+Every application response, including failures, uses the existing CORS headers,
+JSON Content-Type and `Cache-Control: no-store`. API Gateway source policy denial
+can still return its existing gateway error before Lambda executes.
+
+| HTTP | Code | Fixed message / behavior |
+|---|---|---|
+| 400 | INVALID_DEMO_USER | `Select exactly one valid demo user using X-Demo-User.` |
+| 400 | INVALID_CAPSULE_ID | `capsuleId must be a canonical lowercase UUID.` |
+| 403 | CAPSULE_LOCKED | `This capsule is not available to open yet.` |
+| 404 | CAPSULE_NOT_FOUND | `Capsule not found.`; identical for missing and another recipient |
+| 503 | STORAGE_UNAVAILABLE | `Capsule storage is temporarily unavailable.` |
+| 500 | INTERNAL_ERROR | `Could not process request.`; invalid stored data or unexpected failure |
+
+```json
+{"code":"CAPSULE_LOCKED","message":"This capsule is not available to open yet."}
+```
+
+No error/exception diagnostic includes a private message or raw SDK/parser cause.
+Storage diagnostics use the existing allowlisted logger, never the full record.
+
+### Frontend loading and error handling
+
+Briggs can use the seven-field JSON above immediately as a mock fixture and define:
+
+```ts
+type CapsuleDetail = {
+  id: string
+  title: string
+  message: string
+  sender: 'user1' | 'user2'
+  unlockDateTime: string
+  unlockedAt: string
+  status: 'UNLOCKED'
+}
+```
+
+Request with the active demo account; retain both HTTP status and structured error
+code in the detail client. The existing shared client currently discards error codes,
+so detail UI handling needs to preserve them rather than parse error-message text.
+Show loading feedback; render private content only from a successful detail response.
+A listing status or browser clock must not authorize opening. On 403 show unavailable;
+on 404 show not found without distinguishing owner; on 400 prompt corrected identity
+or selection; on 503/network failure provide an explicit read-only retry; on 500 show
+a safe generic failure. Clear private detail state on account/selection changes and
+ignore stale responses. Do not put private messages into received-list metadata,
+local storage, URLs, analytics or logs. No frontend files were changed in this batch.
+
+Example for a future approved deployment or local/mock API implementing this route
+(**not executed**, and not a claim the current deployed API supports it):
+
+```sh
+curl -i --request GET \
+  "${EV_API_BASE_URL:?Set the local/mock or separately deployed API base URL}/api/capsules/550e8400-e29b-41d4-a716-446655440000" \
+  -H 'X-Demo-User: user2' -H 'Origin: http://localhost:5173'
+```
+
+No published Sprint 3 frontend branch was available during inspection; checked-in
+creation/listing DTOs do not conflict with this additive contract. #43's issue
+requirements align with title/message/sender/unlockDateTime and unavailable feedback.
+Briggs's unpublished work could not be inspected; contract confirmation is still needed.
+
+### Local detail infrastructure and acceptance boundary
+
+`CapsuleDetailFunction` uses Java 21, 512 MB, the shared JAR and handler
+`edu.echovault.api.GetCapsuleDetailHandler::handleRequest`. It has a 15-second timeout
+for one SDK call bounded at 3 seconds, with initialization/application margin; this
+is not a live latency guarantee. Lazy production construction requires only
+CAPSULE_TABLE_NAME, reuses the bounded DynamoDB client, and never builds Scheduler.
+
+The new function grants exact-table `dynamodb:GetItem` plus SAM basic logging only:
+no Scan, Query, PutItem, UpdateItem or wildcard DynamoDB permission. Its dedicated
+`/echovault/${AWS::StackName}/detail` log group retains seven days. Its API event uses
+the existing REST API and shared SAM CORS configuration, which generates OPTIONS for
+the new resource. Existing API/source policy/IPv4/throttles, table/GSI, Scheduler,
+existing functions, environment parameters and logs are unchanged. Existing resources
+have no source property changes; actual deployment effects require a future reviewed
+CloudFormation change set. No cycle is introduced by table/log-group references.
+
+Local verification on December 16, 2026 (Pacific): the approved fast-forward to
+`f46aa523b1d4a9f8d0e7e310c113dc6896850cee` preserved all six Sprint 2 commits and
+passed the clean **488-test** baseline. Final `mvn clean verify` passed **607 tests**,
+zero failures/errors/skips, BUILD SUCCESS. All 488 baseline cases remain; 119 added
+cases comprise 65 service, 31 handler, 19 adapter and 4 production-configuration cases.
+No existing regression cases were removed or rewritten. Tests use fixed/mock clocks
+and mocked SDK/repository dependencies; no AWS credentials, sleeps or live calls.
+
+The final local shaded JAR is **17,277,476 bytes**, contains the new handler/DTO/service,
+existing handlers and Jackson/DynamoDB/Scheduler runtime classes, and has SHA-256:
+
+```text
+ec1a0197cafaa361b5ae97b0f0fc01086f43b3c34610258f8e25c6836329bebf
+```
+
+This is a new, **undeployed** artifact; it does not replace the historical Sprint 2
+artifact evidence. SAM lint passed locally with exit 0; the CLI emitted a nonfatal
+permission warning while trying to write optional global metadata. Existing unchecked
+test, Mockito attachment, SLF4J NOP and Shade overlap warning categories remain.
+Local template comparison confirmed every existing resource/parameter/output definition
+unchanged, the new exact-table GetItem policy and an acyclic reference graph.
+`git diff --check` passed. Frontend, scheduling behavior, notification components and
+existing model/creation/listing contracts are unchanged. No AWS access occurred.
+
+#68 and #69 have local implementation and deterministic test evidence; deployed
+recipient/time/privacy/CORS checks remain pending. #70 has retrieval/access coverage
+only: actual unlocking, early unlock events and duplicate-transition tests await
+Batch 2. Story #5 also requires scheduled transitions and notification events, so
+it is not complete. No tasks were closed. Do not use historical retained LOCKED
+capsules as evidence of a successful detail read or automatically create an UNLOCKED
+record to manufacture verification. No AWS access is authorized by this document.
+
 ## Deployment verification summary (historical Sprint 1)
 
 Sprint 1 Batch 5B verified CloudFormation stack `echovault-dev` in `UPDATE_COMPLETE`, both Java 21
@@ -416,9 +592,11 @@ and logger failure. These tests do not establish live AWS availability.
 
 ## Deployment configuration and verified status
 
-`infra/template.yaml` is an AWS SAM template. Its CodeUri points to the prebuilt shaded
-JAR for all three functions, relative to the template. Run Maven verification before any later packaging or
-deployment. No SAM source build is required for this prebuilt-artifact configuration.
+`infra/template.yaml` is an AWS SAM template. All four local CodeUri entries point to
+the shared shaded JAR: three existing Sprint 2 functions plus the undeployed Sprint 3
+detail function described above. Run Maven verification before later packaging/deployment.
+No SAM source build is required. The following configuration/inspection results describe
+the three deployed Sprint 2 functions; the new detail infrastructure remains local.
 
 - Endpoint configuration: Regional, IPv4-only in both the deployed API and local template.
   The historical verification above used a dual-stack endpoint.
@@ -473,7 +651,7 @@ log review found no synthetic private contents during the Sprint 1 Batch 5B obse
 No storage failure occurred in that successful run, so no live failure diagnostic was
 generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
 
-Individual message retrieval, unlocking, SQS, and notifications remain outside this
-implementation. Scheduling and PENDING-to-LOCKED confirmation are deployed and
+Individual message retrieval is locally implemented in Sprint 3 Batch 1 above;
+its deployment remains pending. Actual unlocking, SQS and notifications remain future work. Scheduling and PENDING-to-LOCKED confirmation are deployed and
 live-verified; see [Sprint 2 evidence](sprint-2-verification.md). The retained test
 capsules are identified in the runbook; cleanup requires separate authorization.
