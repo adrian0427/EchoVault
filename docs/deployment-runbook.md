@@ -6,6 +6,39 @@ and Batch 5C scheduled invocation verification passed on December 9, 2026 Pacifi
 (December 10 UTC). Historical Sprint 1 and Batch 0 records below remain checkpoint
 results. Future deployments, capsule creation and cleanup require separate authorization.
 
+## Local Sprint 3 Batch 2 checkpoint — not deployed
+
+Story **#5**, Tasks **#63**, **#64**, **#65**, **#70** implement the existing scheduled
+target's real unlock service, timestamp validation and conditional updates. Batch 1 detail
+retrieval remains local too. See [workflow and timeout calculation](capsule-scheduling.md#sprint-3-batch-2--locally-implemented-not-deployed)
+and [local acceptance evidence](sprint-3-batch-2-verification.md). This checkpoint performs
+no AWS calls, capsule creation, Lambda invocation, deployment or change-set preparation.
+Historical deployment/results below remain unchanged.
+
+Before a separately authorized deployment, verify the reviewed shaded JAR, all local tests
+and SAM lint, then inspect a non-executing change set with existing stack parameters/CIDRs.
+Expect only the existing Unlock function's application changes, table environment,
+20-second timeout and exact-table GetItem/UpdateItem permissions, plus any still-undeployed
+Batch 1 detail function/route/log resources. Preserve IPv4 Regional API, deny/allowlist,
+CORS, GSI/table identity, Scheduler target/group/role restrictions, automatic schedule
+deletion, seven-day logs and unrelated IAM. Review SAM-generated dependencies and all
+replacement/deletion behavior before execution; local lint cannot prove a live change set.
+
+After future authorized deployment, independently verify function hash/configuration,
+scoped IAM, unchanged API policy and table/GSI, then use separately approved synthetic
+content to observe one scheduled transition. Verify original timestamps and message without
+printing private content; actual unlockedAt must follow the original schedule, publication
+must start false, a repeated invocation must preserve both, and only recipient detail may
+return content. Observe structured outcome logs, bounded execution and schedule deletion.
+No such live test is authorized or claimed here. The existing Sprint 2 smoke script expects
+an invocation-only marker/final LOCKED record and must not be reused unchanged as proof of
+Sprint 3 unlock behavior.
+
+Async function retries remain 0/event age 300 seconds. Failed/early/missing processing can
+leave records locked after automatic schedule deletion; no durable replay, DLQ, SQS
+publication or notification delivery exists in Batch 2. Do not expect retained Sprint 2
+capsules to unlock automatically. Developer B network access remains unverified.
+
 ## Current Sprint 2 deployment and runtime verification
 
 Reviewed change set `samcli-deploy1796876783` reached EXECUTE_COMPLETE; stack

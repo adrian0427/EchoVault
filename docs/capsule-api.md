@@ -3,7 +3,8 @@
 Sprint 2 scheduled creation and recipient metadata listing are deployed in AWS
 `us-east-2` at source commit `676dd19`. Successful creation returns HTTP 201 with
 `LOCKED` after schedule and conditional persistence confirmation. The temporary target
-logs invocation only; actual unlocking remains Sprint 3 work. See the durable
+logs invocation only; actual unlocking is now implemented locally in Sprint 3 Batch 2,
+with deployment and live verification still pending. See the durable
 [Sprint 2 verification record](sprint-2-verification.md) and
 [deployment runbook](deployment-runbook.md).
 
@@ -16,6 +17,36 @@ confirmed automatic schedule deletion and final LOCKED state. GET and GET/POST O
 returned HTTP 200. The verified backend build passed **488 tests**, zero failures,
 errors or skips; this documentation closeout did not rerun tests or access AWS.
 Browser scheduled creation and Developer B's network access remain unverified.
+
+## Sprint 3 Batch 2 unlock compatibility — local only
+
+Story **#5**, Tasks **#63**, **#64**, **#65**, **#70** now implement actual scheduled
+LOCKED-to-UNLOCKED transitions in local code. See the
+[unlock workflow](capsule-scheduling.md#sprint-3-batch-2--locally-implemented-not-deployed)
+and [acceptance evidence](sprint-3-batch-2-verification.md). No HTTP route or response
+contract changes in this batch. The deployed API/target remain the Sprint 2 checkpoint.
+
+Successful unlock atomically stores status=UNLOCKED, the authoritative server unlockedAt
+(UTC, nine fractional digits), and notificationPublished=false. Original unlockDateTime,
+createdAt, sender, recipient, title and private message are preserved. Exact-boundary
+eligibility and conditional snapshot checks prevent premature or stale transitions.
+Duplicates preserve actual time and either Boolean publication state. UNLOCKED does not
+mean a notification was sent or delivered; publishing is Batch 3 work.
+
+The Batch 1 detail endpoint below remains recipient-authorized with exactly seven fields:
+`id`, `title`, `message`, `sender`, `unlockDateTime`, `unlockedAt`, `status`.
+Local integration tests exercise real unlock and detail services against the adapter,
+verify original content for the recipient, conceal it from the sender, and reject detail
+while locked. Detail requires createdAt <= unlockDateTime <= unlockedAt <= serverNow;
+missing historical actual times are never fabricated. Existing PENDING and LOCKED records
+remain listable; list metadata excludes message for all statuses. The demo header remains
+an unauthenticated classroom selector.
+
+The local Unlock function now needs CAPSULE_TABLE_NAME, exact-table GetItem/UpdateItem
+plus basic logs, and 20 seconds for a maximum nominal 9-second SDK sequence plus runtime
+headroom. The earlier 5-second logging-only target description below is deployed Sprint 2
+evidence. Detail's 15-second timeout/GetItem-only permission and all public handlers,
+API IPv4 policy, CIDRs and CORS remain unchanged.
 
 ## Sprint 3 Batch 1 detail contract — local implementation, not deployed
 
@@ -652,6 +683,7 @@ No storage failure occurred in that successful run, so no live failure diagnosti
 generated. The remaining SLF4J NOP warning does not disable the built-in diagnostic logger.
 
 Individual message retrieval is locally implemented in Sprint 3 Batch 1 above;
-its deployment remains pending. Actual unlocking, SQS and notifications remain future work. Scheduling and PENDING-to-LOCKED confirmation are deployed and
+its deployment remains pending. Actual unlocking is locally implemented in Sprint 3
+Batch 2 above; SQS and notifications remain future work. Scheduling and PENDING-to-LOCKED confirmation are deployed and
 live-verified; see [Sprint 2 evidence](sprint-2-verification.md). The retained test
 capsules are identified in the runbook; cleanup requires separate authorization.
