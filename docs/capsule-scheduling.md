@@ -1,5 +1,22 @@
 # Capsule scheduling: deployed Sprint 2 and local Sprint 3
 
+## Sprint 3 Batch 3 producer path — local, production wiring deferred
+
+Story #5 / Tasks #66, #67, #70 now add the immutable nine-field SQS event, injected
+publisher, standard-queue adapter and conditional publication confirmation. See the
+[shared notification contract and teammate checklist](unlock-notifications.md) and
+[local evidence](sprint-3-batch-3-verification.md). An acknowledged/reconciled unlock
+can publish, then mark notificationPublished=true; pending duplicates reuse the original
+actual time/event ID. Concurrent sends and standard-queue redelivery remain possible.
+SQS acceptance does not prove consumer persistence or delivery.
+
+Developer B's published queue/consumer could not be verified. The publishing composition
+is tested but **not activated**: the current SAM/default target retains Batch 2 state-only
+behavior. Queue URL/ARN references, exact SendMessage IAM, lazy publishing activation and
+a proposed 30-second timeout are deferred to Batch 4. No infrastructure changes occur in
+Batch 3. The sections below preserve the Batch 2 and deployed Sprint 2 checkpoints;
+their absence-of-SQS descriptions apply to those checkpoints. Recovery remains #6/#90 work.
+
 ## Sprint 3 Batch 2 — locally implemented, not deployed
 
 Story **#5**, Tasks **#63**, **#64**, **#65**, and **#70** implement real scheduled

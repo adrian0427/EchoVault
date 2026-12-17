@@ -6,6 +6,27 @@ and Batch 5C scheduled invocation verification passed on December 9, 2026 Pacifi
 (December 10 UTC). Historical Sprint 1 and Batch 0 records below remain checkpoint
 results. Future deployments, capsule creation and cleanup require separate authorization.
 
+## Local Sprint 3 Batch 3 producer — integration not deployable yet
+
+Story #5 / Tasks #66, #67, #70 implement a testable SQS producer path with conditional
+publication marking. See [contract, failure windows and teammate checklist](unlock-notifications.md)
+and [local verification](sprint-3-batch-3-verification.md). No live AWS resources were accessed.
+Developer B's actual queue/DLQ/consumer/table and deduplication remain unverified.
+
+The SAM template and active default Unlock composition remain Batch 2 state-only.
+Do not treat the presence of SQS classes in the JAR as active/deployable queue integration.
+Batch 4 must review real queue logical IDs/URL/ARN, add UNLOCK_EVENTS_QUEUE_URL and
+exact-queue sqs:SendMessage only, activate lazy publishing composition, and reassess timeout.
+The full six-call nominal SDK budget is 18 seconds; 30 seconds is proposed before activation,
+with cold-start/provider headroom requiring measurement. Async retries remain 0/300 seconds.
+All existing exact-table IAM, API restrictions, routes, Scheduler behavior and logs are preserved.
+
+Future authorized live verification must separately establish queue acceptance, consumer
+conditional persistence/deduplication and recipient UI access. Same-ID duplicate sends remain
+possible. No dedicated #90 recovery/replay/redrive tooling is implemented or automatic
+recovery promised; retained Sprint 2 schedules will not replay. Historical evidence below
+is preserved. No deployment or new smoke run is authorized by this documentation.
+
 ## Local Sprint 3 Batch 2 checkpoint — not deployed
 
 Story **#5**, Tasks **#63**, **#64**, **#65**, **#70** implement the existing scheduled

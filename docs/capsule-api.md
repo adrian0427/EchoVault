@@ -18,6 +18,19 @@ returned HTTP 200. The verified backend build passed **488 tests**, zero failure
 errors or skips; this documentation closeout did not rerun tests or access AWS.
 Browser scheduled creation and Developer B's network access remain unverified.
 
+## Sprint 3 Batch 3 notification producer — local integration only
+
+Story #5 / Tasks #66, #67, #70 add the [shared SQS event and producer workflow](unlock-notifications.md).
+No public route, seven-field detail response, demo-user authorization or metadata-list
+contract changes. An injected publishing service confirms unlock before sending, and
+only marks publication after queue acceptance. A send/mark failure never relocks a capsule
+or changes its original message/actual unlock time; authorized detail can remain available
+while notification publication is unconfirmed. Publication true is not notification delivery.
+
+Developer B queue/consumer integration is unverified and active production wiring remains
+Batch 2 state-only pending Batch 4. No live SQS or end-to-end notification behavior is
+claimed. Historical Batch 1/2 and deployed Sprint 2 results below remain checkpoint evidence.
+
 ## Sprint 3 Batch 2 unlock compatibility — local only
 
 Story **#5**, Tasks **#63**, **#64**, **#65**, **#70** now implement actual scheduled
