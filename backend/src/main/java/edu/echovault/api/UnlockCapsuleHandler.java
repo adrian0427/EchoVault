@@ -56,6 +56,10 @@ public final class UnlockCapsuleHandler implements RequestStreamHandler {
         }
         UnlockService.Result result;
         try { result = workflow.apply(id); }
+        catch (edu.echovault.notification.PublicationException failure) {
+            publicationDiagnostic(context, id, failure.reason().name());
+            throw new edu.echovault.notification.PublicationException(failure.reason());
+        }
         catch (RuntimeException failure) {
             var category = failure instanceof UnlockException known ? known.reason() : UnlockException.Reason.DEPENDENCY_FAILURE;
             // Do not retain arbitrary configuration, mock, SDK, or storage exception causes.
@@ -81,6 +85,16 @@ public final class UnlockCapsuleHandler implements RequestStreamHandler {
         } catch (RuntimeException failure) {
             throw new IllegalStateException("Invocation logging unavailable.");
         }
+    }
+
+    private static void publicationDiagnostic(Context context, String id, String category) throws IOException {
+        var log = JsonSupport.MAPPER.createObjectNode().put("event", "unlock_publication_failed")
+                .put("capsuleId", id).put("stage", "publication").put("category", category);
+        try {
+            String requestId = context.getAwsRequestId();
+            if (requestId != null && requestId.matches("[A-Za-z0-9-]{1,128}")) log.put("lambdaRequestId", requestId);
+            context.getLogger().log(JsonSupport.MAPPER.writeValueAsString(log) + "\n");
+        } catch (RuntimeException failure) { throw new IllegalStateException("Invocation logging unavailable."); }
     }
 
     private static IllegalArgumentException invalidEvent() {

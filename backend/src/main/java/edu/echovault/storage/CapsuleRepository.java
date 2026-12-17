@@ -46,6 +46,11 @@ public interface CapsuleRepository {
      */
     void unlock(StoredUnlockCapsule expected, java.time.Instant unlockedAt);
 
+    /** After queue acceptance, set only notificationPublished=true against the exact unlocked snapshot.
+     * Failures require bounded strong reconciliation; never resets confirmed publication.
+     */
+    void confirmNotificationPublished(StoredUnlockCapsule expected);
+
     /** Strong base-table detail projection; untrusted fields are authorized/validated in the service. */
     Optional<StoredCapsuleDetail> findDetailById(String capsuleId);
 

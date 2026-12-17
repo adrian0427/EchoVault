@@ -1,6 +1,9 @@
 package edu.echovault.config;
 
 import edu.echovault.service.CapsuleService;
+import edu.echovault.notification.aws.SqsUnlockEventPublisher;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.SqsClientBuilder;
 import edu.echovault.service.UnlockService;
 import edu.echovault.service.CapsuleDetailService;
 import edu.echovault.scheduling.aws.EventBridgeScheduleService;
@@ -59,6 +62,20 @@ public final class ProductionConfiguration {
     static UnlockService createUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients, Clock clock) {
         String tableName = required(environment, "CAPSULE_TABLE_NAME");
         return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
+    }
+
+    /** Prepared composition only: Batch 4 must supply the reviewed queue reference/IAM before activation. */
+    static UnlockService createPublishingUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients,
+                                                       Supplier<SqsClient> queues, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        String queueUrl = required(environment, "UNLOCK_EVENTS_QUEUE_URL");
+        SqsUnlockEventPublisher.validateQueueUrl(queueUrl);
+        return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock,
+                new SqsUnlockEventPublisher(queues.get(), queueUrl));
+    }
+
+    static SqsClientBuilder sqsBuilder() {
+        return SqsClient.builder().overrideConfiguration(sdkConfiguration());
     }
 
     static CapsuleDetailService createDetailService(Map<String, String> environment,

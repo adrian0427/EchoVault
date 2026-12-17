@@ -215,6 +215,28 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
     }
 
     @Override
+    public void confirmNotificationPublished(StoredUnlockCapsule expected) {
+        Objects.requireNonNull(expected);
+        var request = UpdateItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(expected.capsuleId(), "capsuleId")))
+                .updateExpression("SET #published = :true")
+                .conditionExpression("attribute_exists(#id) AND #status = :unlocked AND #actual = :actual"
+                        + " AND #published = :false AND #created = :created AND #scheduled = :scheduled"
+                        + " AND #sender = :sender AND #recipient = :recipient AND #title = :title")
+                .expressionAttributeNames(Map.of("#id", "capsuleId", "#status", "status", "#actual", "unlockedAt",
+                        "#published", "notificationPublished", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                        "#sender", "senderId", "#recipient", "recipientId", "#title", "title"))
+                .expressionAttributeValues(Map.of(":unlocked", text("UNLOCKED", "status"),
+                        ":actual", text(expected.unlockedAt(), "unlockedAt"), ":true", AttributeValue.fromBool(true),
+                        ":false", AttributeValue.fromBool(false), ":created", text(expected.createdAt(), "createdAt"),
+                        ":scheduled", text(expected.unlockDateTime(), "unlockDateTime"), ":sender", text(expected.senderId(), "senderId"),
+                        ":recipient", text(expected.recipientId(), "recipientId"), ":title", text(expected.title(), "title"))).build();
+        try { client.updateItem(request); }
+        catch (ConditionalCheckFailedException failure) { throw sdkFailure(STATE_CONFLICT, "Publication condition failed", failure); }
+        catch (SdkException failure) { throw sdkFailure(OUTCOME_UNKNOWN, "Publication confirmation was not confirmed", failure); }
+    }
+
+    @Override
     public Optional<StoredCapsuleDetail> findDetailById(String capsuleId) {
         requireText(capsuleId, "capsuleId");
         var fields = Map.of("#id", "capsuleId", "#recipient", "recipientId", "#sender", "senderId",

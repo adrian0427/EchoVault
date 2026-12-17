@@ -1,6 +1,9 @@
 package edu.echovault.service;
 
 import edu.echovault.storage.CapsuleRepository;
+import edu.echovault.notification.UnlockEventPublisher;
+import edu.echovault.notification.UnlockNotificationEvent;
+import edu.echovault.notification.PublicationException;
 import edu.echovault.storage.CapsuleStorageException;
 import edu.echovault.storage.StoredUnlockCapsule;
 import java.time.Clock;
@@ -9,7 +12,7 @@ import java.time.DateTimeException;
 import java.util.Objects;
 import static edu.echovault.service.UnlockException.Reason.*;
 
-/** Story #5 / #63-65: no private message, AWS event types, or notification publishing. */
+/** Story #5 / #63-67: no private message or AWS request types. Publication is explicitly injected. */
 public final class UnlockService {
     public enum Outcome { UNLOCKED, ALREADY_UNLOCKED, RECONCILED_UNLOCKED, MISSING, EARLY, INELIGIBLE }
     public record Result(Outcome outcome, Instant unlockedAt, Boolean notificationPublished) {
@@ -17,9 +20,16 @@ public final class UnlockService {
     }
     private final CapsuleRepository repository;
     private final Clock clock;
+    private final UnlockEventPublisher publisher;
     public UnlockService(CapsuleRepository repository, Clock clock) {
         this.repository = Objects.requireNonNull(repository);
         this.clock = Objects.requireNonNull(clock);
+        this.publisher = null; // Explicit Batch 2 state-only composition while queue integration is unavailable.
+    }
+    public UnlockService(CapsuleRepository repository, Clock clock, UnlockEventPublisher publisher) {
+        this.repository = Objects.requireNonNull(repository);
+        this.clock = Objects.requireNonNull(clock);
+        this.publisher = Objects.requireNonNull(publisher);
     }
 
     public Result unlock(String capsuleId) {
@@ -29,12 +39,12 @@ public final class UnlockService {
         StoredUnlockCapsule stored = read(capsuleId, false);
         if (stored == null) return result(Outcome.MISSING);
         validate(stored, capsuleId, now);
-        if ("UNLOCKED".equals(stored.status())) return unlocked(Outcome.ALREADY_UNLOCKED, stored);
+        if ("UNLOCKED".equals(stored.status())) return complete(Outcome.ALREADY_UNLOCKED, stored);
         if (!"LOCKED".equals(stored.status())) return result(Outcome.INELIGIBLE);
         if (instant(stored.unlockDateTime()).isAfter(now)) return result(Outcome.EARLY);
         try {
             repository.unlock(stored, now);
-            return new Result(Outcome.UNLOCKED, now, false);
+            // Acknowledged atomic update + snapshot conditions confirm this persisted state.
         } catch (CapsuleStorageException failure) {
             // A transport failure may follow a committed write. Never retry the mutation here.
             StoredUnlockCapsule confirmed = read(capsuleId, true);
@@ -46,7 +56,7 @@ public final class UnlockService {
             validate(confirmed, capsuleId, observedNow);
             // A valid unlocked record must also refer to the same immutable capsule snapshot.
             if (!sameMetadata(stored, confirmed)) throw new UnlockException(STATE_CONFLICT);
-            if ("UNLOCKED".equals(confirmed.status())) return unlocked(Outcome.RECONCILED_UNLOCKED, confirmed);
+            if ("UNLOCKED".equals(confirmed.status())) return complete(Outcome.RECONCILED_UNLOCKED, confirmed);
             if (!"LOCKED".equals(confirmed.status())) throw new UnlockException(STATE_CONFLICT);
             throw new UnlockException(switch (failure.reason()) {
                 case STATE_CONFLICT -> STATE_CONFLICT;
@@ -54,6 +64,33 @@ public final class UnlockService {
                 default -> OUTCOME_UNKNOWN;
             });
         }
+        String actual = new java.time.format.DateTimeFormatterBuilder().appendInstant(9).toFormatter().format(now);
+        return complete(Outcome.UNLOCKED, new StoredUnlockCapsule(stored.capsuleId(), stored.senderId(),
+                stored.recipientId(), stored.title(), stored.createdAt(), stored.unlockDateTime(), "UNLOCKED", actual, false));
+    }
+
+    private Result complete(Outcome outcome, StoredUnlockCapsule snapshot) {
+        if (publisher == null || Boolean.TRUE.equals(snapshot.notificationPublished())) return unlocked(outcome, snapshot);
+        publisher.publish(UnlockNotificationEvent.from(snapshot));
+        try {
+            repository.confirmNotificationPublished(snapshot);
+        } catch (CapsuleStorageException failure) {
+            StoredUnlockCapsule confirmed;
+            try {
+                confirmed = repository.findUnlockById(snapshot.capsuleId()).orElse(null);
+                if (confirmed == null) throw new PublicationException(PublicationException.Reason.CONFIRMATION_CONFLICT);
+                validate(confirmed, snapshot.capsuleId(), clock.instant());
+            } catch (CapsuleStorageException | UnlockException readFailure) {
+                throw new PublicationException(PublicationException.Reason.CONFIRMATION_UNKNOWN);
+            }
+            if (!sameMetadata(snapshot, confirmed) || !"UNLOCKED".equals(confirmed.status())
+                    || !Objects.equals(snapshot.unlockedAt(), confirmed.unlockedAt()))
+                throw new PublicationException(PublicationException.Reason.CONFIRMATION_CONFLICT);
+            if (!Boolean.TRUE.equals(confirmed.notificationPublished()))
+                throw new PublicationException(failure.reason() == CapsuleStorageException.Reason.STATE_CONFLICT
+                        ? PublicationException.Reason.CONFIRMATION_CONFLICT : PublicationException.Reason.CONFIRMATION_UNKNOWN);
+        }
+        return new Result(outcome, instant(snapshot.unlockedAt()), true);
     }
 
     private StoredUnlockCapsule read(String id, boolean reconciliation) {
