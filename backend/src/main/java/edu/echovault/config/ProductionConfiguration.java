@@ -1,6 +1,7 @@
 package edu.echovault.config;
 
 import edu.echovault.service.CapsuleService;
+import edu.echovault.service.UnlockService;
 import edu.echovault.service.CapsuleDetailService;
 import edu.echovault.scheduling.aws.EventBridgeScheduleService;
 import edu.echovault.storage.dynamodb.DynamoDbCapsuleRepository;
@@ -19,6 +20,7 @@ import java.util.function.Supplier;
 
 /** Lazy warm-invocation composition; listing never constructs a Scheduler client. */
 public final class ProductionConfiguration {
+    private static UnlockService unlockService;
     private static CapsuleService service;
     private static CapsuleService listingService;
     private static CapsuleDetailService detailService;
@@ -47,6 +49,16 @@ public final class ProductionConfiguration {
             detailService = createDetailService(System.getenv(), ProductionConfiguration::client, Clock.systemUTC());
         }
         return detailService;
+    }
+
+    public static synchronized UnlockService unlockService() {
+        if (unlockService == null) unlockService = createUnlockService(System.getenv(), ProductionConfiguration::client, Clock.systemUTC());
+        return unlockService;
+    }
+
+    static UnlockService createUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
     }
 
     static CapsuleDetailService createDetailService(Map<String, String> environment,

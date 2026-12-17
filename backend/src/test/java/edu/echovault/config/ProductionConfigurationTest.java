@@ -178,4 +178,33 @@ class ProductionConfigurationTest {
         assertEquals("detail-table", captured.getValue().tableName());assertTrue(captured.getValue().consistentRead());
         verifyNoMoreInteractions(client);
     }
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void missingUnlockTableFailsBeforeBuildingClient(String table) {
+        assertThrows(IllegalStateException.class, () -> ProductionConfiguration.createUnlockService(
+                java.util.Collections.singletonMap("CAPSULE_TABLE_NAME", table),
+                () -> { throw new AssertionError("No client expected"); }, CLOCK));
+    }
+
+    @Test
+    void unlockCompositionUsesOnlyTableAndClockAndPerformsRealConditionalUpdate() {
+        var client = mock(DynamoDbClient.class);
+        var service = ProductionConfiguration.createUnlockService(Map.of("CAPSULE_TABLE_NAME", "unlock-table",
+                "SCHEDULE_GROUP_NAME", "bad", "RECIPIENT_INDEX_NAME", " "), () -> client, CLOCK);
+        verifyNoInteractions(client);
+        String id = "550e8400-e29b-41d4-a716-446655440000";
+        var item = Map.of("capsuleId", AttributeValue.fromS(id), "senderId", AttributeValue.fromS("user1"),
+                "recipientId", AttributeValue.fromS("user2"), "title", AttributeValue.fromS("Title"),
+                "createdAt", AttributeValue.fromS("2029-01-01T00:00:00Z"),
+                "unlockDateTime", AttributeValue.fromS(CLOCK.instant().toString()), "status", AttributeValue.fromS("LOCKED"));
+        when(client.getItem(any(GetItemRequest.class))).thenReturn(GetItemResponse.builder().item(item).build());
+        assertEquals(edu.echovault.service.UnlockService.Outcome.UNLOCKED, service.unlock(id).outcome());
+        var read = org.mockito.ArgumentCaptor.forClass(GetItemRequest.class);
+        var update = org.mockito.ArgumentCaptor.forClass(UpdateItemRequest.class);
+        var order = inOrder(client);order.verify(client).getItem(read.capture());order.verify(client).updateItem(update.capture());order.verifyNoMoreInteractions();
+        assertEquals("unlock-table", read.getValue().tableName());assertTrue(read.getValue().consistentRead());
+        assertEquals("unlock-table", update.getValue().tableName());
+        assertEquals("2030-01-01T00:00:00.000000000Z", update.getValue().expressionAttributeValues().get(":actual").s());
+    }
 }

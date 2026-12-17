@@ -268,7 +268,7 @@ Resources:
       Handler: edu.echovault.api.UnlockCapsuleHandler::handleRequest
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
-      Timeout: 5
+      Timeout: 20
       ReservedConcurrentExecutions:
         Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
       EventInvokeConfig:
@@ -277,7 +277,18 @@ Resources:
       LoggingConfig:
         LogGroup:
           Ref: UnlockCapsuleLogGroup
-      # SAM's generated role grants basic logging only. No database or queue access.
+      # Three bounded SDK calls (3s each) plus cold-start and serialization headroom.
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource:
+                Fn::GetAtt: [CapsuleTable, Arn]
 
   UnlockCapsuleLogGroup:
     Type: AWS::Logs::LogGroup
