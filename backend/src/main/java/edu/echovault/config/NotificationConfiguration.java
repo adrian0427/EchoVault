@@ -20,7 +20,7 @@ public final class NotificationConfiguration {
             }
 
             if (client == null) {
-                client = DynamoDbClient.builder().build();
+                client = ProductionConfiguration.dynamoBuilder().build();
             }
 
             repository = new DynamoDbNotificationRepository(client, tableName);

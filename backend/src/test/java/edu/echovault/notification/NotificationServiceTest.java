@@ -34,8 +34,8 @@ class NotificationServiceTest {
         Notification notification = capture.getValue();
 
         assertEquals("user2", notification.recipientId());
-        assertEquals("capsule-unlocked:capsule-1", notification.notificationId());
-        assertEquals("capsule-1", notification.capsuleId());
+        assertEquals("capsule-unlocked:550e8400-e29b-41d4-a716-446655440000", notification.notificationId());
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", notification.capsuleId());
         assertEquals("user1", notification.senderId());
         assertEquals("Graduation Letter", notification.title());
         assertEquals("CAPSULE_UNLOCKED", notification.eventType());
@@ -80,7 +80,7 @@ class NotificationServiceTest {
     @Test
     void invalidEventNeverReachesPersistence() {
         var invalid = new CapsuleUnlockedEvent(
-                1, "wrong-id", "CAPSULE_UNLOCKED", "capsule-1",
+                1, "wrong-id", "CAPSULE_UNLOCKED", "550e8400-e29b-41d4-a716-446655440000",
                 "user2", "user1", "Title",
                 "2027-06-15T18:00:00Z", "2027-06-15T18:00:02Z");
 
@@ -105,9 +105,9 @@ class NotificationServiceTest {
     private static CapsuleUnlockedEvent event() {
         return new CapsuleUnlockedEvent(
                 1,
-                "capsule-unlocked:capsule-1",
+                "capsule-unlocked:550e8400-e29b-41d4-a716-446655440000",
                 "CAPSULE_UNLOCKED",
-                "capsule-1",
+                "550e8400-e29b-41d4-a716-446655440000",
                 "user2",
                 "user1",
                 "Graduation Letter",

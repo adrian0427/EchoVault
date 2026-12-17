@@ -50,7 +50,7 @@ class NotificationSqsHandlerTest {
     @Test
     void reportsInvalidEventAsFailed() {
         String invalidBody = validBody().replace(
-                "capsule-unlocked:capsule-1",
+                "capsule-unlocked:550e8400-e29b-41d4-a716-446655440000",
                 "wrong-event-id");
 
         var response = handler.handleRequest(
@@ -133,9 +133,9 @@ class NotificationSqsHandlerTest {
         return """
                 {
                   "schemaVersion": 1,
-                  "eventId": "capsule-unlocked:capsule-1",
+                  "eventId": "capsule-unlocked:550e8400-e29b-41d4-a716-446655440000",
                   "eventType": "CAPSULE_UNLOCKED",
-                  "capsuleId": "capsule-1",
+                  "capsuleId": "550e8400-e29b-41d4-a716-446655440000",
                   "recipientId": "user2",
                   "senderId": "user1",
                   "title": "Graduation Letter",

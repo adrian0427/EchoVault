@@ -268,7 +268,7 @@ Resources:
       Handler: edu.echovault.api.UnlockCapsuleHandler::handleRequest
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
-      Timeout: 20
+      Timeout: 30
       ReservedConcurrentExecutions:
         Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
       EventInvokeConfig:
@@ -277,11 +277,13 @@ Resources:
       LoggingConfig:
         LogGroup:
           Ref: UnlockCapsuleLogGroup
-      # Three bounded SDK calls (3s each) plus cold-start and serialization headroom.
+      # Six bounded SDK calls (18s total) plus 12s initialization/application headroom.
       Environment:
         Variables:
           CAPSULE_TABLE_NAME:
             Ref: CapsuleTable
+          UNLOCK_EVENTS_QUEUE_URL:
+            Ref: UnlockEventsQueue
       Policies:
         - Version: '2012-10-17'
           Statement:
@@ -289,6 +291,10 @@ Resources:
               Action: [dynamodb:GetItem, dynamodb:UpdateItem]
               Resource:
                 Fn::GetAtt: [CapsuleTable, Arn]
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource:
+                Fn::GetAtt: [UnlockEventsQueue, Arn]
 
   UnlockCapsuleLogGroup:
     Type: AWS::Logs::LogGroup
@@ -372,7 +378,7 @@ Resources:
           Properties:
             Queue:
               Fn::GetAtt: [UnlockEventsQueue, Arn]
-            BatchSize: 10
+            BatchSize: 1
             FunctionResponseTypes:
               - ReportBatchItemFailures
 

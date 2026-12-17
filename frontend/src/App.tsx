@@ -80,6 +80,7 @@ function App() {
     }
 
     let isActive = true
+    const requestGeneration = accountGeneration.current
 
     async function loadCapsules() {
       setIsLoadingCapsules(true)
@@ -89,11 +90,11 @@ function App() {
       try {
         const results = await getReceivedCapsules(activeDemoUser)
 
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setReceivedCapsules(results)
         }
       } catch (error) {
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setCapsuleLoadError(
             error instanceof Error
               ? error.message
@@ -101,7 +102,7 @@ function App() {
           )
         }
       } finally {
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setIsLoadingCapsules(false)
         }
       }
@@ -122,6 +123,7 @@ function App() {
     }
 
     let isActive = true
+    const requestGeneration = accountGeneration.current
     let isRequestInProgress = false
 
     async function loadNotifications(isInitialLoad = false) {
@@ -139,12 +141,12 @@ function App() {
       try {
         const results = await getNotifications(activeDemoUser)
 
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setNotifications(results)
           setNotificationLoadError('')
         }
       } catch (error) {
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setNotificationLoadError(
             error instanceof Error
               ? error.message
@@ -154,7 +156,7 @@ function App() {
       } finally {
         isRequestInProgress = false
 
-        if (isActive && isInitialLoad) {
+        if (isActive && requestGeneration === accountGeneration.current && isInitialLoad) {
           setIsLoadingNotifications(false)
         }
       }
@@ -178,6 +180,7 @@ function App() {
     }
 
     let isActive = true
+    const requestGeneration = accountGeneration.current
 
     async function loadCapsuleDetail() {
       setIsLoadingCapsuleDetail(true)
@@ -190,11 +193,11 @@ function App() {
           activeDemoUser,
         )
 
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setSelectedCapsule(result)
         }
       } catch (error) {
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setCapsuleDetailError(
             error instanceof Error
               ? error.message
@@ -202,7 +205,7 @@ function App() {
           )
         }
       } finally {
-        if (isActive) {
+        if (isActive && requestGeneration === accountGeneration.current) {
           setIsLoadingCapsuleDetail(false)
         }
       }
@@ -324,6 +327,15 @@ function App() {
             onChange={(event) => {
               accountGeneration.current += 1
 
+              setTitle('')
+              setMessage('')
+              setRecipient('')
+              setUnlockDateTime('')
+              setErrors({ title: '', message: '', recipient: '', unlockDateTime: '' })
+              setCapsuleLoadError('')
+              setNotificationLoadError('')
+              setIsLoadingCapsules(false)
+              setIsLoadingNotifications(false)
               setIsSubmitting(false)
               setSuccessMessage('')
               setApiError('')

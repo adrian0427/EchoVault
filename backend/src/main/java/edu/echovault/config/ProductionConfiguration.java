@@ -29,6 +29,7 @@ public final class ProductionConfiguration {
     private static CapsuleDetailService detailService;
     private static DynamoDbClient client;
     private static SchedulerClient scheduler;
+    private static SqsClient sqs;
 
     private ProductionConfiguration() { }
 
@@ -55,7 +56,8 @@ public final class ProductionConfiguration {
     }
 
     public static synchronized UnlockService unlockService() {
-        if (unlockService == null) unlockService = createUnlockService(System.getenv(), ProductionConfiguration::client, Clock.systemUTC());
+        if (unlockService == null) unlockService = createPublishingUnlockService(System.getenv(),
+                ProductionConfiguration::client, ProductionConfiguration::sqs, Clock.systemUTC());
         return unlockService;
     }
 
@@ -64,7 +66,7 @@ public final class ProductionConfiguration {
         return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
     }
 
-    /** Prepared composition only: Batch 4 must supply the reviewed queue reference/IAM before activation. */
+    /** Production publishing composition; required configuration fails before any client construction. */
     static UnlockService createPublishingUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients,
                                                        Supplier<SqsClient> queues, Clock clock) {
         String tableName = required(environment, "CAPSULE_TABLE_NAME");
@@ -72,6 +74,12 @@ public final class ProductionConfiguration {
         SqsUnlockEventPublisher.validateQueueUrl(queueUrl);
         return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock,
                 new SqsUnlockEventPublisher(queues.get(), queueUrl));
+    }
+
+    // Called under the synchronized service accessor and reused for warm invocations.
+    private static SqsClient sqs() {
+        if (sqs == null) sqs = sqsBuilder().build();
+        return sqs;
     }
 
     static SqsClientBuilder sqsBuilder() {
