@@ -1,5 +1,21 @@
 # Capsule scheduling: deployed Sprint 2 and local Sprint 3
 
+## Combined Sprint 3 Batch 4 local integration
+
+Both developers' merged histories are incorporated; the existing scheduled Unlock target
+now activates the lazy publishing composition with the actual standard UnlockEventsQueue.
+It retains strict two-field scheduled input, confirmed conditional unlocking and original
+actual time, then publishes the [authoritative nine-field event](unlock-event-contract.md)
+and conditionally marks acceptance. B's parser/service/conditional notification repository
+are exercised through the real producer serialization path, including self-addressed
+capsules and duplicate publication. See [combined evidence](sprint-3-integration-verification.md).
+
+Producer timeout is now 30 seconds (18-second nominal SDK sequence plus headroom).
+Consumer uses the same bounded DynamoDB settings, one record per batch, 20-second timeout
+and existing 120-second visibility/partial batch reporting. No queue/table/consumer is
+duplicated. Historical sections below describe earlier checkpoints; their deferred queue
+activation descriptions are superseded locally. No combined AWS deployment is claimed.
+
 ## Sprint 3 Batch 3 producer path — local, production wiring deferred
 
 Story #5 / Tasks #66, #67, #70 now add the immutable nine-field SQS event, injected

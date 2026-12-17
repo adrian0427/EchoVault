@@ -8,6 +8,57 @@ with deployment and live verification still pending. See the durable
 [Sprint 2 verification record](sprint-2-verification.md) and
 [deployment runbook](deployment-runbook.md).
 
+## Combined Sprint 3 local API and frontend integration
+
+Story #5/#32/#39 and Tasks #33–38/#43/#66–71 are integrated locally following PRs #91
+and #92. See [combined evidence](sprint-3-integration-verification.md),
+[authoritative event schema](unlock-event-contract.md) and
+[producer workflow](unlock-notifications.md). The local default Unlock Lambda now
+publishes to the actual UnlockEventsQueue after confirmed unlocking; the last verified
+live deployment remains Sprint 2. Later Batch 1–3 sections below preserve historical
+checkpoints and are superseded by this section for current local wiring.
+
+`GET /api/notifications` requires the same single valid X-Demo-User selector as other
+routes, ignores attempts to override recipient via query parameters, and returns HTTP
+200 with an array (empty when none). Each record has exactly ten fields, matching the
+frontend Notification type and adapter:
+
+| Field | Meaning |
+|---|---|
+| recipientId | Selected recipient (user1/user2) |
+| notificationId | Deterministic capsule-unlocked:{capsuleId}; also the table sort key |
+| capsuleId | Canonical capsule identifier |
+| senderId | Original sender; may equal recipient |
+| title | Capsule title |
+| eventType | CAPSULE_UNLOCKED |
+| unlockDateTime | Original scheduled UTC ISO timestamp |
+| unlockedAt | Original actual persisted unlock UTC ISO timestamp |
+| message | Fixed notification text: Your time capsule is ready to open. **Not the private capsule message.** |
+| createdAt | Consumer notification creation timestamp, retained on duplicates |
+
+Notification storage uses recipientId partition key and notificationId sort key; strong
+recipient-only queries return newest createdAt first with deterministic ID tie-breaking.
+The API reports 400 INVALID_DEMO_USER for missing/invalid/conflicting selectors,
+503 STORAGE_UNAVAILABLE for storage dependency failures and safe 500 INTERNAL_ERROR for
+other failures. The frontend displays backend message strings (fallback includes HTTP
+status), supports retry and polls every ten seconds only while the notifications page is
+active. It does not currently retain machine-readable error codes in a specialized error type.
+
+`GET /api/capsules/{capsuleId}` still returns exactly seven fields:
+id/title/message/sender/unlockDateTime/unlockedAt/status (UNLOCKED). Only the intended
+recipient can receive the original private message; locked records return 403 CAPSULE_LOCKED,
+and missing/other-recipient records return 404 CAPSULE_NOT_FOUND. The frontend adapter
+rejects non-UNLOCKED success bodies before display. These contracts are covered by the
+existing backend/detail tests and B's notification/navigation/loading/error/retry tests.
+
+Creation still returns status PENDING/LOCKED/UNLOCKED in its shared type; active scheduled
+creation normally returns LOCKED. No backend contract was narrowed for the frontend.
+Account changes clear all private creation draft fields, validation/success/error state,
+received metadata, notifications and selected details. Monotonic account generations
+protect POST, listing, polling and private-detail responses, including user1→user2→user1
+while requests remain pending. Existing effect cleanup and poll cleanup remain intact.
+The demo selector is not authenticated identity; this remains a classroom security limitation.
+
 ## Current Sprint 2 verification
 
 Batch 5B deployed the reviewed change set with `UPDATE_COMPLETE`, retained the original

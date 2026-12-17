@@ -6,6 +6,45 @@ and Batch 5C scheduled invocation verification passed on December 9, 2026 Pacifi
 (December 10 UTC). Historical Sprint 1 and Batch 0 records below remain checkpoint
 results. Future deployments, capsule creation and cleanup require separate authorization.
 
+## Combined Sprint 3 local readiness — not deployed
+
+PRs #91 and #92 were verified merged; origin/main was merged normally into the local
+feat/sprint-3-backend branch. Combined fixes and evidence are in
+[sprint-3-integration-verification.md](sprint-3-integration-verification.md), with a
+[separate Briggs handoff](sprint-3-briggs-handoff.md). Historical Batch 1–3/deployed Sprint 2
+records below remain dated checkpoints; their deferred-integration statements no longer
+describe the current local composition.
+
+The default Unlock Lambda now requires CAPSULE_TABLE_NAME and UNLOCK_EVENTS_QUEUE_URL,
+lazily reuses DynamoDB/SQS clients, and publishes after a confirmed unlock. Queue URL is
+Ref UnlockEventsQueue; producer IAM adds only sqs:SendMessage to GetAtt [UnlockEventsQueue,
+Arn], retaining exact-table GetItem/UpdateItem. Unlock timeout is 30 seconds for at most
+six 3-second SDK calls plus 12 seconds overhead. NotificationConfiguration shares the
+bounded 3-second call/1-second attempt/two-attempt settings. NotificationFunction remains
+20 seconds, with batch size reduced from ten to one; visibility remains 120 seconds,
+max receive count 3, main retention four days and DLQ retention fourteen days. Partial
+batch reporting, consumer IAM, seven-day logs, API/CIDRs/deny/CORS/throttles, table/GSI
+and Scheduler infrastructure are preserved.
+
+This work grants no AWS deployment or live test authorization. Before any separately
+approved deployment, review the combined shaded artifact, exact preserved stack parameters,
+transformed change set/dependencies, resource replacements and IAM. Verify quota/headroom
+without assuming historical observations are current. Use the existing stack/profile/region
+only after that review, and keep source CIDRs/origin/concurrency parameters unchanged unless
+separately approved. Do not reuse the old invocation-only Sprint 2 smoke expectations as
+proof of combined Sprint 3 behavior.
+
+After later authorization, collect distinct evidence for scheduling/actual-time eligibility,
+conditional unlock, SQS acceptance, consumer persistence/deduplication, recipient notification
+retrieval and private-detail/browser authorization. Observe latency, account switching,
+privacy-safe diagnostics, partial retry/DLQ behavior and automatic schedule deletion. Verify
+physical resource identities and deployed code hashes. No such execution is claimed here.
+
+Producer async retries remain zero/event age 300. Failures before queue acceptance are not
+covered by the consumer DLQ; send/mark ambiguity can cause same-ID duplicate publication.
+Conditional consumer writes deduplicate persistence, not SQS sends. Stories #6/#90 still own
+dedicated recovery/replay; no automatic recovery or retained Sprint 2 capsule replay is promised.
+
 ## Local Sprint 3 Batch 3 producer — integration not deployable yet
 
 Story #5 / Tasks #66, #67, #70 implement a testable SQS producer path with conditional

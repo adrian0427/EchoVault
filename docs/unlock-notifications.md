@@ -5,55 +5,25 @@ Sprint 3 Batch 3, Story **#5**, Tasks **#66**, **#67**, **#70**. Developer B own
 Stories **#6** and **#90**. This document describes local producer implementation,
 not deployed notification behavior or end-to-end AWS verification.
 
-## Integration inspection and availability
+## Current combined integration (December 17, 2026 Pacific)
 
-On December 16, 2026 Pacific, GitHub branch inspection (all returned pages) found
-feat/sprint-1-backend, feat/sprint-2-backend, feat/sprint-3-backend,
-fix/frontend-live-integration, main, sprint-1-briggs and sprint-2-briggs. PR inspection
-found #86–#89 and #91, with no published Sprint 3 notification implementation PR.
-The checked-out repository has no notification consumer or queue resources.
+PR #91 and Developer B PR #92 are merged into main and incorporated by a normal local
+merge into feat/sprint-3-backend. The producer, actual consumer parser/service, conditional
+notification storage, notification API and frontend are now present together. See
+[combined verification](sprint-3-integration-verification.md) and the
+[Briggs handoff](sprint-3-briggs-handoff.md).
 
-The published [sprint-2-briggs backend tree](https://api.github.com/repos/adrian0427/EchoVault/git/trees/2ccd02bd1c9757d7a88e038088c0542e4429d9bb?recursive=1)
-was inspected recursively (not truncated): it contains earlier capsule API/storage code,
-not a notification implementation. Its [SAM template](https://github.com/adrian0427/EchoVault/blob/sprint-2-briggs/infra/template.yaml)
-contains earlier API/table resources, no queue, DLQ, consumer or notification table.
-Issue [#34](https://github.com/adrian0427/EchoVault/issues/34) and tasks #33/#35/#36/#38
-are closed, but issue state is not implementation/test evidence. No actual conflicting
-contract was discovered; the consumer contract and deduplication remain unverified.
-Raw git remote access failed DNS resolution in the execution sandbox; GitHub connector
-reads supplied branch/PR/source evidence. No merge or remote branch modification occurred.
-
-No queue ARN/URL, SAM logical identifiers, visibility/redrive settings, notification
-key design, consumer error handling or deterministic notification persistence can yet
-be independently verified. Producer tests proceed with the agreed contract; production
-queue/IAM integration is explicitly deferred to Batch 4.
+Historical December 16 inspection found no published Sprint 3 implementation; that
+limitation was accurate at the Batch 3 checkpoint and is superseded by PR #92. The
+unchanged Batch 3 verification record preserves that historical evidence. Consumer
+validation is now aligned, including self-addressed capsules; actual serializer-to-parser
+and duplicate-persistence tests pass locally. No combined live AWS evidence is claimed.
 
 ## Exact version 1 contract
 
-All nine fields are required; no private message, raw item, credentials or exceptions:
-
-```json
-{
-  "schemaVersion": 1,
-  "eventId": "capsule-unlocked:550e8400-e29b-41d4-a716-446655440000",
-  "eventType": "CAPSULE_UNLOCKED",
-  "capsuleId": "550e8400-e29b-41d4-a716-446655440000",
-  "recipientId": "user2",
-  "senderId": "user1",
-  "title": "Graduation Letter",
-  "unlockDateTime": "2026-12-17T18:00:00Z",
-  "unlockedAt": "2026-12-17T18:00:30Z"
-}
-```
-
-This is a synthetic fixture, not a live capsule or message. schemaVersion is integer 1;
-eventType is exactly CAPSULE_UNLOCKED. capsuleId is a canonical lowercase UUID and
-eventId is exactly `capsule-unlocked:{capsuleId}`, never a random or SQS-generated ID.
-Sender/recipient are the existing user1/user2 identities. Title uses existing nonblank,
-maximum-200-Java-character validation. Timestamps are parsed Instants serialized as UTC
-ISO-8601 strings ending Z, normalizing equivalent stored representations without changing
-their instant. Scheduled time must not exceed actual time. Stored creation time must
-precede the schedule. Service validation also checks actual time against its observation.
+The authoritative nine-field JSON and validation rules are maintained in
+[unlock-event-contract.md](unlock-event-contract.md#event-payload). This document describes
+producer workflow and failure handling rather than defining a competing payload schema.
 
 `UnlockNotificationEvent` is immutable, validates construction and redacts toString.
 `from(StoredUnlockCapsule)` uses the strongly read/conditionally confirmed authoritative
@@ -128,8 +98,9 @@ persistence, consumer success, frontend visibility or recipient delivery. It is 
 Concurrent false readers can both send identical event IDs/contents before either marks
 true. A later invocation normally skips true. Repeated false invocations resend the same
 identity and actual time without another status transition. Standard SQS can also redeliver.
-Developer B must enforce deterministic conditional notification persistence and safe retries;
-that behavior has not been independently verified here.
+Developer B's actual consumer now uses deterministic conditional notification persistence
+and partial batch failures. The combined tests verify duplicate handling against mocked
+SDK persistence; live DynamoDB/SQS behavior remains unverified.
 
 | Failure window | Durable capsule state | Consequence |
 |---|---|---|
@@ -146,51 +117,48 @@ consumer's DLQ cannot recover a producer failure that never reached SQS. Stories
 must define bounded operator recovery, replay and unresolved publication handling later;
 no recovery scans, operator, endpoint or redrive procedure is implemented in Batch 3.
 
-## Production wiring status and budget
+## Active local production composition and budget
 
-**Not activated and not deployable as an integrated notification system.** The current
-SAM template is unchanged. `ProductionConfiguration.unlockService()` still composes the
-explicit two-argument Batch 2 state-only service. No missing queue setting silently
-falls back from a publishing configuration to that mode. The separately testable
-`createPublishingUnlockService` requires CAPSULE_TABLE_NAME and UNLOCK_EVENTS_QUEUE_URL,
-validates both before constructing clients, and composes the real adapters. The SQS
-builder is prepared but not constructed by the active default target. A Batch 4 change
-must explicitly activate and lazily cache this composition after queue/IAM review.
+The default `ProductionConfiguration.unlockService()` now lazily caches the publishing
+composition and shared bounded SQS client. CAPSULE_TABLE_NAME and UNLOCK_EVENTS_QUEUE_URL
+are required before any SDK client initialization; missing publishing configuration does
+not fall back to state-only unlocking. The two-argument service/factory remains available
+for explicit Batch 2 regression tests, not the default production target.
 
-Queue URLs must identify an HTTPS standard queue with a 12-digit account/path and no
-credentials, query, fragment or FIFO suffix. Actual URL/account/region must be reviewed
-against the intended queue, not merely accepted because syntax is valid. No actual queue
-identifier is invented or hardcoded in application code or SAM.
+UnlockEventsQueue supplies its URL through Ref and its ARN through GetAtt for the sole
+producer SQS action sqs:SendMessage. Existing exact CapsuleTable GetItem/UpdateItem and
+basic logging remain. No competing queue/DLQ/consumer/table/API is created. Producer timeout
+is 30 seconds: GetItem + unlock update + optional reconciliation + SendMessage + confirmation
+update + optional reconciliation = six calls at 3 seconds, leaving 12 seconds headroom.
+Call/attempt/total-attempt bounds remain 3 seconds / 1 second / 2. This nominal budget
+requires later cold-start/provider/latency verification; it is not a hard runtime guarantee.
 
-Batch 4 must supply the actual queue URL reference and exact ARN permission for
-`sqs:SendMessage` only. No ReceiveMessage/DeleteMessage/PurgeQueue/wildcard SQS access
-belongs on Unlock. Preserve its existing exact-table GetItem/UpdateItem and basic logging.
-The active Batch 2 timeout remains 20 seconds. The integrated worst nominal sequence is
-GetItem + unlock UpdateItem + optional unlock GetItem + SendMessage + confirmation
-UpdateItem + optional confirmation GetItem = **6 calls × 3 seconds = 18 seconds**.
-Before activating, propose **30 seconds**, leaving 12 seconds for cold initialization,
-providers, serialization and logging; validate actual latency later. These are bounded SDK
-call assumptions, not a hard guarantee for all initialization/runtime overhead.
+NotificationConfiguration now shares those bounded DynamoDB settings. NotificationFunction
+keeps 20 seconds but processes one record instead of ten, bounding sequential storage to
+one 3-second call per invocation plus parsing/runtime overhead. Queue visibility remains
+120 seconds (six times consumer timeout), redrive count 3, standard retention 4 days,
+DLQ retention 14 days and managed encryption unchanged. ReportBatchItemFailures remains
+enabled. Account concurrency is not reserved or increased; a live quota/backlog review
+remains required before deployment. Throughput is intentionally conservative for the demo.
 
-Async Lambda retries remain 0 / event age 300; no change is justified without agreed
-failure/recovery behavior and deployment review. Scheduler delivery retries remain
-separate. Enabling retries would not make publication exactly once. Failures can remain
-unrecovered after schedule deletion; no automatic replay is promised. Regional IPv4 API,
-CIDRs/explicit deny, CORS, throttling, routes, table/GSI, Scheduler group/role/target,
-automatic deletion and seven-day logging are unchanged. No new queue/DLQ/table/consumer
-resources or permissions are created in Batch 3.
+Async producer retries remain 0 / maximum event age 300. Scheduler delivery retries are
+separate. A producer failure may leave UNLOCKED/false after schedule deletion; no automatic
+replay is promised. Stories #6/#90 still own durable recovery/operator behavior. All API
+Regional IPv4 restrictions, explicit deny/CIDRs, CORS, throttling, routes, table/GSI,
+Scheduler role/group/target and seven-day logs remain intact. No deployment occurred.
 
-## Teammate / Batch 4 integration checklist
+## Teammate / deployment checklist
 
-- [ ] Publish Developer B's actual implementation branch/PR; inspect #33/#34/#35/#36/#38 code and tests.
-- [ ] Confirm all nine fields, types, UTC handling, deterministic event ID and unsupported-version policy; stop on conflicts.
-- [ ] Identify actual standard queue and DLQ logical IDs, URL/ARN references, policies, retention, redrive/visibility settings and consumer partial-batch retry behavior.
-- [ ] Inspect notification-table key structure and atomic deduplication under concurrent delivery; run consumer tests before claiming it verified.
-- [ ] Wire reviewed UNLOCK_EVENTS_QUEUE_URL and exact-queue sqs:SendMessage, retaining exact-table DynamoDB permissions and no competing resources.
-- [ ] Activate lazy cached publishing composition, review 30-second timeout proposal and async retry/recovery decisions; inspect transformed dependencies/change set.
-- [ ] Verify build, artifact, SAM lint, parameter preservation and replacements before requesting separate deployment authorization.
-- [ ] After separate authorization, verify live scheduling → unlock → SQS acceptance → consumer persistence → authorized frontend access as distinct evidence stages.
-- [ ] Record duplicate/failure evidence and Story #90 recovery limitations without claiming exactly-once publication or automatic recovery.
+- [x] Incorporate both histories; inspect actual consumer, API, frontend and queue resources.
+- [x] Align exact nine-field validation, self-addressed events and deterministic event identity.
+- [x] Test actual producer serialization through the consumer and conditional repository, including duplicates and original timestamps.
+- [x] Activate lazy publishing composition with actual queue references and exact SendMessage IAM.
+- [x] Bound consumer SDK calls and reduce its sequential batch budget; retain partial failure reporting.
+- [x] Restore frontend draft privacy, status compatibility and removed regression coverage without dropping B's tests.
+- [ ] Review final integrated source, artifact and transformed non-executing deployment change set with existing parameters and resource identities.
+- [ ] After separate authorization, verify live scheduling → unlock → queue acceptance → notification persistence → recipient UI; observe latency, errors, duplicate behavior and schedule deletion.
+- [ ] Record account quota/headroom and browser/network behavior. No live verification is implied by offline tests.
+- [ ] Define dedicated recovery/replay under #6/#90 without claiming exactly-once SQS publication.
 
 The existing seven-field detail response and private-message authorization are unchanged.
 Publication failures do not conceal a successfully unlocked capsule from its authorized
