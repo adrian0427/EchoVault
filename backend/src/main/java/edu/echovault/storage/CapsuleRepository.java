@@ -38,6 +38,9 @@ public interface CapsuleRepository {
      */
     Optional<Capsule> findById(String capsuleId);
 
+    /** Strong base-table detail projection; untrusted fields are authorized/validated in the service. */
+    Optional<StoredCapsuleDetail> findDetailById(String capsuleId);
+
     /**
      * Retrieves only this recipient's public metadata, ordered by ascending unlock time.
      * Consumes all storage pages; returns an empty list when no capsules exist.

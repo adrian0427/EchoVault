@@ -153,4 +153,29 @@ class ProductionConfigurationTest {
         assertEquals("custom-index", capture.getValue().indexName());
         verifyNoMoreInteractions(client);
     }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void missingDetailTableFailsBeforeBuildingClient(String table) {
+        assertThrows(IllegalStateException.class, () -> ProductionConfiguration.createDetailService(
+                java.util.Collections.singletonMap("CAPSULE_TABLE_NAME", table),
+                () -> { throw new AssertionError("No client expected"); }, CLOCK));
+    }
+
+    @Test
+    void detailCompositionUsesOnlyTableAndInjectedClockWithoutSchedulerOrIndex() {
+        var client = mock(DynamoDbClient.class);
+        var service = ProductionConfiguration.createDetailService(Map.of("CAPSULE_TABLE_NAME", "detail-table",
+                "SCHEDULE_GROUP_NAME", "bad group", "UNLOCK_LAMBDA_ARN", "bad ARN", "RECIPIENT_INDEX_NAME", " "), () -> client, CLOCK);
+        verifyNoInteractions(client);
+        when(client.getItem(any(GetItemRequest.class))).thenReturn(GetItemResponse.builder().build());
+        var failure = assertThrows(edu.echovault.service.CapsuleDetailException.class,
+                () -> service.findDetail("550e8400-e29b-41d4-a716-446655440000", "user2"));
+        assertEquals(edu.echovault.service.CapsuleDetailException.Reason.CAPSULE_NOT_FOUND, failure.reason());
+        var captured = org.mockito.ArgumentCaptor.forClass(GetItemRequest.class);
+        verify(client).getItem(captured.capture());
+        assertEquals("detail-table", captured.getValue().tableName());assertTrue(captured.getValue().consistentRead());
+        verifyNoMoreInteractions(client);
+    }
 }

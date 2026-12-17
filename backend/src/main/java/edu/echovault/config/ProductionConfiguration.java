@@ -1,6 +1,7 @@
 package edu.echovault.config;
 
 import edu.echovault.service.CapsuleService;
+import edu.echovault.service.CapsuleDetailService;
 import edu.echovault.scheduling.aws.EventBridgeScheduleService;
 import edu.echovault.storage.dynamodb.DynamoDbCapsuleRepository;
 import edu.echovault.validation.CapsuleCreationValidator;
@@ -20,6 +21,7 @@ import java.util.function.Supplier;
 public final class ProductionConfiguration {
     private static CapsuleService service;
     private static CapsuleService listingService;
+    private static CapsuleDetailService detailService;
     private static DynamoDbClient client;
     private static SchedulerClient scheduler;
 
@@ -38,6 +40,19 @@ public final class ProductionConfiguration {
             listingService = createListingService(System.getenv(), ProductionConfiguration::client);
         }
         return listingService;
+    }
+
+    public static synchronized CapsuleDetailService detailService() {
+        if (detailService == null) {
+            detailService = createDetailService(System.getenv(), ProductionConfiguration::client, Clock.systemUTC());
+        }
+        return detailService;
+    }
+
+    static CapsuleDetailService createDetailService(Map<String, String> environment,
+                                                    Supplier<DynamoDbClient> clients, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        return new CapsuleDetailService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
     }
 
     // Called under the synchronized service accessors; clients survive warm invocations.

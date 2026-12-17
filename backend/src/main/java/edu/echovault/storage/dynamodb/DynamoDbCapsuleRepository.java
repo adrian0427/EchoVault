@@ -6,6 +6,7 @@ import edu.echovault.model.CapsuleStatus;
 import edu.echovault.storage.CapsuleRepository;
 import edu.echovault.storage.CapsuleStorageException;
 import edu.echovault.storage.StorageFailureDetails;
+import edu.echovault.storage.StoredCapsuleDetail;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.exception.SdkServiceException;
@@ -159,6 +160,34 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
             // Parsing exceptions include stored values; deliberately do not retain them.
             throw invalidRecord();
         }
+    }
+
+    @Override
+    public Optional<StoredCapsuleDetail> findDetailById(String capsuleId) {
+        requireText(capsuleId, "capsuleId");
+        var fields = Map.of("#id", "capsuleId", "#recipient", "recipientId", "#sender", "senderId",
+                "#title", "title", "#message", "message", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                "#status", "status", "#actual", "unlockedAt");
+        var request = GetItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(capsuleId, "capsuleId"))).consistentRead(true)
+                .expressionAttributeNames(fields)
+                .projectionExpression("#id,#recipient,#sender,#title,#message,#created,#scheduled,#status,#actual").build();
+        Map<String, AttributeValue> item;
+        try { item = client.getItem(request).item(); }
+        catch (SdkException failure) { throw sdkFailure(DEPENDENCY_FAILURE, "Could not retrieve capsule", failure); }
+        if (item.isEmpty()) return Optional.empty();
+        if (!capsuleId.equals(storedText(item, "capsuleId"))) throw invalidRecord();
+        String recipient = storedText(item, "recipientId");
+        // Defer optional/status/time/content interpretation until the service confirms ownership.
+        return Optional.of(new StoredCapsuleDetail(capsuleId, recipient,
+                detailText(item, "senderId"), detailText(item, "title"), detailText(item, "message"),
+                detailText(item, "createdAt"), detailText(item, "unlockDateTime"),
+                detailText(item, "status"), detailText(item, "unlockedAt")));
+    }
+
+    private static String detailText(Map<String, AttributeValue> item, String field) {
+        var value = item.get(field);
+        return value == null ? null : value.s();
     }
 
     @Override
