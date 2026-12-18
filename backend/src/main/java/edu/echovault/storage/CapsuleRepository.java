@@ -38,6 +38,22 @@ public interface CapsuleRepository {
      */
     Optional<Capsule> findById(String capsuleId);
 
+    /** Strong message-free base-table snapshot for the unlock workflow. */
+    Optional<StoredUnlockCapsule> findUnlockById(String capsuleId);
+
+    /** Atomic LOCKED-to-UNLOCKED update against a service-validated snapshot.
+     * Normal return confirms this transition; failures require bounded strong reconciliation.
+     */
+    void unlock(StoredUnlockCapsule expected, java.time.Instant unlockedAt);
+
+    /** After queue acceptance, set only notificationPublished=true against the exact unlocked snapshot.
+     * Failures require bounded strong reconciliation; never resets confirmed publication.
+     */
+    void confirmNotificationPublished(StoredUnlockCapsule expected);
+
+    /** Strong base-table detail projection; untrusted fields are authorized/validated in the service. */
+    Optional<StoredCapsuleDetail> findDetailById(String capsuleId);
+
     /**
      * Retrieves only this recipient's public metadata, ordered by ascending unlock time.
      * Consumes all storage pages; returns an empty list when no capsules exist.

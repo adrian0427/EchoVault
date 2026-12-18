@@ -14,7 +14,7 @@ export type CapsuleCreateResponse = {
   title: string
   recipient: string
   unlockDateTime: string
-  status: 'PENDING'
+  status: CapsuleStatus
 }
 
 export type ReceivedCapsule = {

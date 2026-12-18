@@ -1,6 +1,11 @@
 package edu.echovault.config;
 
 import edu.echovault.service.CapsuleService;
+import edu.echovault.notification.aws.SqsUnlockEventPublisher;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.SqsClientBuilder;
+import edu.echovault.service.UnlockService;
+import edu.echovault.service.CapsuleDetailService;
 import edu.echovault.scheduling.aws.EventBridgeScheduleService;
 import edu.echovault.storage.dynamodb.DynamoDbCapsuleRepository;
 import edu.echovault.validation.CapsuleCreationValidator;
@@ -18,10 +23,13 @@ import java.util.function.Supplier;
 
 /** Lazy warm-invocation composition; listing never constructs a Scheduler client. */
 public final class ProductionConfiguration {
+    private static UnlockService unlockService;
     private static CapsuleService service;
     private static CapsuleService listingService;
+    private static CapsuleDetailService detailService;
     private static DynamoDbClient client;
     private static SchedulerClient scheduler;
+    private static SqsClient sqs;
 
     private ProductionConfiguration() { }
 
@@ -38,6 +46,50 @@ public final class ProductionConfiguration {
             listingService = createListingService(System.getenv(), ProductionConfiguration::client);
         }
         return listingService;
+    }
+
+    public static synchronized CapsuleDetailService detailService() {
+        if (detailService == null) {
+            detailService = createDetailService(System.getenv(), ProductionConfiguration::client, Clock.systemUTC());
+        }
+        return detailService;
+    }
+
+    public static synchronized UnlockService unlockService() {
+        if (unlockService == null) unlockService = createPublishingUnlockService(System.getenv(),
+                ProductionConfiguration::client, ProductionConfiguration::sqs, Clock.systemUTC());
+        return unlockService;
+    }
+
+    static UnlockService createUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
+    }
+
+    /** Production publishing composition; required configuration fails before any client construction. */
+    static UnlockService createPublishingUnlockService(Map<String, String> environment, Supplier<DynamoDbClient> clients,
+                                                       Supplier<SqsClient> queues, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        String queueUrl = required(environment, "UNLOCK_EVENTS_QUEUE_URL");
+        SqsUnlockEventPublisher.validateQueueUrl(queueUrl);
+        return new UnlockService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock,
+                new SqsUnlockEventPublisher(queues.get(), queueUrl));
+    }
+
+    // Called under the synchronized service accessor and reused for warm invocations.
+    private static SqsClient sqs() {
+        if (sqs == null) sqs = sqsBuilder().build();
+        return sqs;
+    }
+
+    static SqsClientBuilder sqsBuilder() {
+        return SqsClient.builder().overrideConfiguration(sdkConfiguration());
+    }
+
+    static CapsuleDetailService createDetailService(Map<String, String> environment,
+                                                    Supplier<DynamoDbClient> clients, Clock clock) {
+        String tableName = required(environment, "CAPSULE_TABLE_NAME");
+        return new CapsuleDetailService(new DynamoDbCapsuleRepository(clients.get(), tableName), clock);
     }
 
     // Called under the synchronized service accessors; clients survive warm invocations.

@@ -15,8 +15,6 @@ public record CapsuleUnlockedEvent(
     /** Avoid exposing event contents in diagnostic output. */
     @Override
     public String toString() {
-        return "CapsuleUnlockedEvent[eventId=" + eventId
-                + ", capsuleId=" + capsuleId
-                + ", recipientId=" + recipientId + "]";
+        return "CapsuleUnlockedEvent[redacted]";
     }
 }

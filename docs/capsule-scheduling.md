@@ -1,4 +1,176 @@
-# Capsule scheduling: deployed Sprint 2
+# Capsule scheduling: Sprint 2 history and verified Sprint 3
+
+## Verified Sprint 3 status — December 18, 2026 Pacific
+
+Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
+and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
+recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
+Briggs independently verified eight browser scenarios in merged PR #94. See the
+[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
+current combined tests and limitations. The owner’s infrastructure-only allowlist update
+preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
+API contracts. Regional IPv4 and the explicit deny remain in place.
+
+Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
+invocation-only and pending-verification statements describe those checkpoints and are
+superseded by this status for current behavior. Failed-publication discovery/recovery and
+actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
+Demo-user headers are classroom identity selectors, not production authentication.
+
+## Historical implementation and verification checkpoints
+
+## Combined Sprint 3 Batch 4 local integration
+
+Both developers' merged histories are incorporated; the existing scheduled Unlock target
+now activates the lazy publishing composition with the actual standard UnlockEventsQueue.
+It retains strict two-field scheduled input, confirmed conditional unlocking and original
+actual time, then publishes the [authoritative nine-field event](unlock-event-contract.md)
+and conditionally marks acceptance. B's parser/service/conditional notification repository
+are exercised through the real producer serialization path, including self-addressed
+capsules and duplicate publication. See [combined evidence](sprint-3-integration-verification.md).
+
+Producer timeout is now 30 seconds (18-second nominal SDK sequence plus headroom).
+Consumer uses the same bounded DynamoDB settings, one record per batch, 20-second timeout
+and existing 120-second visibility/partial batch reporting. No queue/table/consumer is
+duplicated. Historical sections below describe earlier checkpoints; their deferred queue
+activation descriptions are superseded locally. No combined AWS deployment is claimed.
+
+## Sprint 3 Batch 3 producer path — local, production wiring deferred
+
+Story #5 / Tasks #66, #67, #70 now add the immutable nine-field SQS event, injected
+publisher, standard-queue adapter and conditional publication confirmation. See the
+[shared notification contract and teammate checklist](unlock-notifications.md) and
+[local evidence](sprint-3-batch-3-verification.md). An acknowledged/reconciled unlock
+can publish, then mark notificationPublished=true; pending duplicates reuse the original
+actual time/event ID. Concurrent sends and standard-queue redelivery remain possible.
+SQS acceptance does not prove consumer persistence or delivery.
+
+Developer B's published queue/consumer could not be verified. The publishing composition
+is tested but **not activated**: the current SAM/default target retains Batch 2 state-only
+behavior. Queue URL/ARN references, exact SendMessage IAM, lazy publishing activation and
+a proposed 30-second timeout are deferred to Batch 4. No infrastructure changes occur in
+Batch 3. The sections below preserve the Batch 2 and deployed Sprint 2 checkpoints;
+their absence-of-SQS descriptions apply to those checkpoints. Recovery remains #6/#90 work.
+
+## Sprint 3 Batch 2 — locally implemented, not deployed
+
+Story **#5**, Tasks **#63**, **#64**, **#65**, and **#70** implement real scheduled
+unlocking in the existing `UnlockCapsuleHandler`. Batch 1 detail retrieval and Batch 2
+unlocking are local code/template changes only. The deployed Sprint 2 target still logs
+invocation without unlocking. The Sprint 2 sections below describe historical checkpoints;
+this section supersedes their temporary-target limitations for local code only.
+See [Batch 2 acceptance evidence](sprint-3-batch-2-verification.md).
+
+### Workflow, timestamps, and persisted state
+
+The event remains exactly `{ "schemaVersion": 1, "capsuleId": "canonical-lowercase-UUID" }`.
+The handler rejects unknown/missing fields, duplicate keys, trailing JSON, non-integer or
+unsupported versions, malformed IDs/JSON, and inputs exceeding 4,096 bytes before lazy
+production initialization. Sender, recipient, status and times cannot come from the event.
+
+`UnlockService` injects `CapsuleRepository` and `Clock`. A strongly consistent GetItem
+on the base table projects exactly capsuleId, senderId, recipientId, title, createdAt,
+unlockDateTime, status, unlockedAt, and notificationPublished. It never requests message,
+uses the GSI, or scans. Required text/type checks precede domain validation: matching ID,
+demo users user1/user2, nonblank title of at most 200 Java characters, a known status,
+parseable four-digit-year timestamps, and createdAt <= scheduled and createdAt <= now.
+The message remains untouched and is validated separately when authorized detail is read.
+
+One server instant captured before the initial read determines eligibility and the actual
+write timestamp. Only LOCKED records with scheduled <= that instant may transition;
+the exact boundary is accepted. PENDING remains ineligible before and after its schedule.
+Future LOCKED records return EARLY. Historical PENDING/LOCKED records need no new
+attributes. Existing unlock/publication attributes on those statuses are inconsistent.
+
+The dedicated UpdateItem writes all three attributes atomically:
+
+```text
+SET #status = :unlocked, #actual = :actual, #published = :false
+```
+
+`:unlocked` is the String UNLOCKED; `:actual` is the captured server Instant formatted
+as UTC with nine fractional digits; `:false` is DynamoDB BOOL false. The condition is:
+
+```text
+attribute_exists(#id) AND #status = :locked AND attribute_not_exists(#actual)
+AND attribute_not_exists(#published) AND #created = :created AND #scheduled = :scheduled
+AND #sender = :sender AND #recipient = :recipient AND #title = :title
+```
+
+Aliases refer to capsuleId, status, unlockedAt, notificationPublished, createdAt,
+unlockDateTime, senderId, recipientId and title respectively. Snapshot values retain
+original stored text, including timestamp formatting. Eligibility compares parsed Instants,
+never timestamp strings; exact equality conditions protect against a stale read. The update
+never modifies message or original metadata, creates a missing item, unlocks PENDING,
+overwrites unlockedAt, or resets publication on an existing UNLOCKED record.
+
+### Outcomes, duplicates, and failures
+
+| Outcome | Meaning |
+|---|---|
+| UNLOCKED | UpdateItem returned successfully; this invocation confirmed the first transition |
+| ALREADY_UNLOCKED | Initial strong read found a valid UNLOCKED record; no write |
+| RECONCILED_UNLOCKED | A failed/uncertain update was followed by a valid, compatible UNLOCKED strong read; no attribution of the first transition |
+| MISSING | No item on initial read; no write |
+| EARLY | Valid LOCKED record is not yet due; no write |
+| INELIGIBLE | Valid PENDING record; no write |
+
+Results expose persisted unlockedAt and Boolean notificationPublished only when unlocked.
+`transitionConfirmed` means this invocation received confirmation of its own update,
+not that a reconciled record is still locked. Existing UNLOCKED records must contain
+valid actual time and an explicit Boolean publication state. Neither missing actual time
+nor missing publication state is fabricated. Validation enforces
+createdAt <= scheduled <= unlockedAt <= observation time.
+
+Every SDK update failure, including conditional conflicts and ambiguous transport/server
+failures, gets at most one additional strongly consistent read of the same projection.
+Even a final SDK rejection may follow an earlier ambiguous internal retry. A compatible
+UNLOCKED result is recognized without rewriting its time/publication state; changed
+immutable metadata, missing records, and valid incompatible states fail STATE_CONFLICT.
+A still-LOCKED conditional conflict fails STATE_CONFLICT; a still-LOCKED ambiguous update
+fails OUTCOME_UNKNOWN. A failed reconciliation dependency read also fails OUTCOME_UNKNOWN.
+Invalid projected state fails INVALID_RECORD; initial read dependency failure fails
+DEPENDENCY_FAILURE. The service also preserves confirmed dependency-failure categories
+from repository implementations. There is no mutation retry or unbounded read loop.
+
+A fresh clock observation after a reconciliation read validates a competing invocation's
+possibly later actual timestamp. It never changes the original eligibility/write instant
+or authorizes a second mutation. Clock skew or invalid temporal order is rejected.
+
+Structured logs include only validated capsule ID, outcome/category, stage, optional safe
+Lambda request ID, and transition confirmation. Fixed exceptions retain no raw cause.
+Private message, raw event/record and SDK error text never enter diagnostics. Meaningful
+failures throw to Lambda; they are not converted to successful results. A logging/output
+failure after a committed write cannot roll it back and must not trigger blind replay.
+
+### Production budget and Batch 3 boundary
+
+Lazy `ProductionConfiguration.unlockService()` reuses the bounded DynamoDB client and
+requires only CAPSULE_TABLE_NAME; it does not construct Scheduler or require the GSI.
+The existing Unlock function changes from 5 to **20 seconds**, retaining 512 MB/Java 21.
+Initial GetItem + UpdateItem + optional reconciliation GetItem each have a 3-second SDK
+call limit, a 1-second attempt limit, and at most two total attempts: **9 seconds nominal
+SDK budget + 11 seconds initialization/application/logging headroom**. Provider/HTTP cold
+initialization and runtime scheduling are assumptions, not a hard end-to-end guarantee;
+live measurements remain required. IAM adds only exact-table GetItem and UpdateItem to
+existing basic logging; no PutItem, Scan, DeleteItem, Query or queue permissions.
+
+Lambda asynchronous retries remain **0**, maximum event age **300 seconds**. Scheduler's
+separate delivery retries (3/300 seconds), target/role/group references and automatic
+schedule deletion remain unchanged. No CloudFormation reverse dependency is introduced.
+A function failure, early invocation, missing record or exhausted delivery can leave a
+capsule locked without automatic replay. There is no new DLQ or durable recovery.
+
+The actual persisted unlockedAt satisfies Batch 1 detail retrieval, which still returns
+exactly id/title/message/sender/unlockDateTime/unlockedAt/status to the intended recipient.
+Listings remain message-free for all statuses. Demo headers are selectors, not real auth.
+
+`notificationPublished=false` establishes **unconfirmed publication**, not delivered
+notification. Duplicates distinguish false from true while preserving both. Batch 3 must
+publish using the persisted actual timestamp, mark publication only after confirmation,
+and handle publish/mark ambiguity with Developer B's consumer contract. No SQS SDK,
+queue, event publisher, consumer, notification idempotency, durable replay or Sprint 4
+recovery is implemented here. Existing completed Sprint 2 schedules will not replay.
 
 ## Implemented checkpoint
 
@@ -93,9 +265,9 @@ do not attach raw SDK exceptions or reuse private request data for logging.
 
 `schemaVersion` is the integer `1`. No title, message, sender, recipient, or timestamp
 is carried. This event identifies the authoritative stored capsule; it is not proof
-of eligibility or authorization to unlock. The future Unlock Lambda must retrieve
-the capsule from DynamoDB, validate stored status and the original unlock timestamp,
-and apply an idempotent conditional transition. No Java event DTO is needed yet.
+of eligibility or authorization to unlock. The local Sprint 3 Batch 2 Unlock Lambda
+retrieves authoritative state, validates eligibility and conditionally updates it as
+described above. The Sprint 2 target logged invocation only; the deployed Sprint 3 target performs the conditional unlock and publication workflow.
 This invocation payload is separate from the Sprint 3 SQS notification event below.
 
 ## Implemented Batch 2 EventBridge configuration
@@ -316,8 +488,8 @@ Developer A owns the eventual Unlock Lambda, timestamp validation, conditional
 unlocking, SQS unlock-event publication, individual retrieval, and recipient/content
 authorization. Developer B owns the notification queue/DLQ, Notification Lambda,
 notification table and idempotent persistence, notifications API/frontend, and the
-unlocked capsule detail view. Batch 4's temporary target must not imply these Sprint 3
-behaviors are implemented.
+unlocked capsule detail view. Local Sprint 3 Batches 1 and 2 implement retrieval and
+unlocking; Batch 4's deployed temporary target does not provide these behaviors.
 
 The proposed SQS event, published only after a successful unlock, is distinct from
 the Scheduler input:
@@ -337,9 +509,10 @@ the Scheduler input:
 ```
 
 `eventId` is deterministic: `capsule-unlocked:{capsuleId}`. No private message is
-included. Future `unlockedAt` and `notificationPublished` stored attributes may support
-publication recovery and idempotency; neither those attributes nor any SQS DTO,
-publisher, or notification infrastructure is introduced in Batch 1 or Batch 2.
+included. Sprint 3 Batch 2 now persists `unlockedAt` and `notificationPublished` locally;
+future publication must use that actual timestamp. The earlier Sprint 2 Batch 1/2
+checkpoints introduced neither attribute. No SQS DTO, publisher or notification
+infrastructure is introduced by the current Sprint 3 Batch 2.
 
 ## Historical local verification and completed batches
 
@@ -438,6 +611,9 @@ resources were accessed or modified. Batch 5 evidence is recorded separately.
 
 ## Batch 4 production configuration and timeout budget
 
+This section preserves the deployed Sprint 2 checkpoint. The local Sprint 3 Unlock
+function's 20-second budget is documented above; creation/listing settings are unchanged.
+
 Creation requires `CAPSULE_TABLE_NAME`, `SCHEDULE_GROUP_NAME`, `UNLOCK_LAMBDA_ARN`, and
 `SCHEDULER_ROLE_ARN`. SAM supplies the latter three through Ref/GetAtt. Missing required values or
 malformed scheduling values fail before either client is constructed; HTTP returns safe 500
@@ -470,6 +646,9 @@ See [SDK retries](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guid
 and [Lambda async configuration](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html).
 
 ## SAM and IAM configuration
+
+The following table records Sprint 2 deployed IAM. Local Sprint 3 adds the Batch 1
+detail function's GetItem-only role and Batch 2 Unlock GetItem/UpdateItem role above.
 
 The template adds `CapsuleScheduleGroup` named `echovault-${Environment}`,
 `SchedulerExecutionRole`, `UnlockCapsuleFunction`, its log group, and SAM-generated
@@ -511,6 +690,9 @@ no cleanup is authorized here.
 
 ## Temporary UnlockCapsuleHandler
 
+Historical Sprint 2 implementation, replaced in the Sprint 3 deployment. Batch 2 replaces
+this behavior as described above; this marker remains historical evidence only.
+
 A RequestStreamHandler validates the actual JSON object: exactly schemaVersion integer
 1 and a canonical lowercase UUID capsuleId. Missing/extra fields, duplicate keys,
 trailing JSON, malformed inputs, and payloads exceeding 4096 bytes are rejected with
@@ -529,8 +711,9 @@ Expected marker (synthetic ID):
 
 Only validated IDs and bounded request identifiers are logged. Success means that
 invocation was recorded, **not unlocked**. Auto-deletion of the schedule alone proves
-neither invocation nor successful business execution. Sprint 3 must add authoritative
-status/time checks and conditional unlocking, with a recovery plan for existing
+neither invocation nor successful business execution. Sprint 3 Batch 2 locally adds
+authoritative status/time checks and conditional unlocking. Recovery remains future
+work for existing
 LOCKED test capsules and invocation-before-LOCKED races; do not treat PENDING as
 unlockable to bypass that race. There is no automatic replay when the target's code
 is later upgraded.

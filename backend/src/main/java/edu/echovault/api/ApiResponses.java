@@ -4,7 +4,6 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.fasterxml.jackson.core.JsonProcessingException;
 import edu.echovault.storage.CapsuleStorageException;
 import edu.echovault.storage.NotificationStorageException;
-import edu.echovault.storage.NotificationStorageException;
 
 import java.util.Map;
 import java.util.Objects;

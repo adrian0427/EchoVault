@@ -6,6 +6,8 @@ import edu.echovault.model.CapsuleStatus;
 import edu.echovault.storage.CapsuleRepository;
 import edu.echovault.storage.CapsuleStorageException;
 import edu.echovault.storage.StorageFailureDetails;
+import edu.echovault.storage.StoredCapsuleDetail;
+import edu.echovault.storage.StoredUnlockCapsule;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.exception.SdkServiceException;
@@ -159,6 +161,107 @@ public final class DynamoDbCapsuleRepository implements CapsuleRepository {
             // Parsing exceptions include stored values; deliberately do not retain them.
             throw invalidRecord();
         }
+    }
+
+    @Override
+    public Optional<StoredUnlockCapsule> findUnlockById(String capsuleId) {
+        requireText(capsuleId, "capsuleId");
+        var names = Map.of("#id", "capsuleId", "#sender", "senderId", "#recipient", "recipientId",
+                "#title", "title", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                "#status", "status", "#actual", "unlockedAt", "#published", "notificationPublished");
+        var request = GetItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(capsuleId, "capsuleId"))).consistentRead(true)
+                .expressionAttributeNames(names)
+                .projectionExpression("#id,#sender,#recipient,#title,#created,#scheduled,#status,#actual,#published").build();
+        Map<String, AttributeValue> item;
+        try { item = client.getItem(request).item(); }
+        catch (SdkException failure) { throw sdkFailure(DEPENDENCY_FAILURE, "Could not retrieve unlock state", failure); }
+        if (item.isEmpty()) return Optional.empty();
+        var actual = item.get("unlockedAt");
+        var published = item.get("notificationPublished");
+        if (!capsuleId.equals(storedText(item, "capsuleId"))
+                || (actual != null && actual.s() == null) || (published != null && published.bool() == null))
+            throw invalidRecord();
+        return Optional.of(new StoredUnlockCapsule(capsuleId, storedText(item, "senderId"),
+                storedText(item, "recipientId"), storedText(item, "title"), storedText(item, "createdAt"),
+                storedText(item, "unlockDateTime"), storedText(item, "status"),
+                actual == null ? null : actual.s(), published == null ? null : published.bool()));
+    }
+
+    @Override
+    public void unlock(StoredUnlockCapsule expected, Instant unlockedAt) {
+        Objects.requireNonNull(expected);
+        var names = Map.of("#id", "capsuleId", "#status", "status", "#actual", "unlockedAt",
+                "#published", "notificationPublished", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                "#sender", "senderId", "#recipient", "recipientId", "#title", "title");
+        var values = Map.of(":locked", text("LOCKED", "status"), ":unlocked", text("UNLOCKED", "status"),
+                ":actual", timestamp(unlockedAt), ":false", AttributeValue.builder().bool(false).build(),
+                ":created", text(expected.createdAt(), "createdAt"), ":scheduled", text(expected.unlockDateTime(), "unlockDateTime"),
+                ":sender", text(expected.senderId(), "senderId"), ":recipient", text(expected.recipientId(), "recipientId"),
+                ":title", text(expected.title(), "title"));
+        var request = UpdateItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(expected.capsuleId(), "capsuleId")))
+                .updateExpression("SET #status = :unlocked, #actual = :actual, #published = :false")
+                .conditionExpression("attribute_exists(#id) AND #status = :locked AND attribute_not_exists(#actual)"
+                        + " AND attribute_not_exists(#published) AND #created = :created AND #scheduled = :scheduled"
+                        + " AND #sender = :sender AND #recipient = :recipient AND #title = :title")
+                .expressionAttributeNames(names).expressionAttributeValues(values).build();
+        try { client.updateItem(request); }
+        catch (ConditionalCheckFailedException failure) { throw sdkFailure(STATE_CONFLICT, "Unlock condition failed", failure); }
+        catch (SdkException failure) {
+            // Even a final 4xx may follow an earlier ambiguous SDK retry. Reconcile all SDK failures.
+            throw sdkFailure(OUTCOME_UNKNOWN, "Unlock update was not confirmed", failure);
+        }
+    }
+
+    @Override
+    public void confirmNotificationPublished(StoredUnlockCapsule expected) {
+        Objects.requireNonNull(expected);
+        var request = UpdateItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(expected.capsuleId(), "capsuleId")))
+                .updateExpression("SET #published = :true")
+                .conditionExpression("attribute_exists(#id) AND #status = :unlocked AND #actual = :actual"
+                        + " AND #published = :false AND #created = :created AND #scheduled = :scheduled"
+                        + " AND #sender = :sender AND #recipient = :recipient AND #title = :title")
+                .expressionAttributeNames(Map.of("#id", "capsuleId", "#status", "status", "#actual", "unlockedAt",
+                        "#published", "notificationPublished", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                        "#sender", "senderId", "#recipient", "recipientId", "#title", "title"))
+                .expressionAttributeValues(Map.of(":unlocked", text("UNLOCKED", "status"),
+                        ":actual", text(expected.unlockedAt(), "unlockedAt"), ":true", AttributeValue.fromBool(true),
+                        ":false", AttributeValue.fromBool(false), ":created", text(expected.createdAt(), "createdAt"),
+                        ":scheduled", text(expected.unlockDateTime(), "unlockDateTime"), ":sender", text(expected.senderId(), "senderId"),
+                        ":recipient", text(expected.recipientId(), "recipientId"), ":title", text(expected.title(), "title"))).build();
+        try { client.updateItem(request); }
+        catch (ConditionalCheckFailedException failure) { throw sdkFailure(STATE_CONFLICT, "Publication condition failed", failure); }
+        catch (SdkException failure) { throw sdkFailure(OUTCOME_UNKNOWN, "Publication confirmation was not confirmed", failure); }
+    }
+
+    @Override
+    public Optional<StoredCapsuleDetail> findDetailById(String capsuleId) {
+        requireText(capsuleId, "capsuleId");
+        var fields = Map.of("#id", "capsuleId", "#recipient", "recipientId", "#sender", "senderId",
+                "#title", "title", "#message", "message", "#created", "createdAt", "#scheduled", "unlockDateTime",
+                "#status", "status", "#actual", "unlockedAt");
+        var request = GetItemRequest.builder().tableName(tableName)
+                .key(Map.of("capsuleId", text(capsuleId, "capsuleId"))).consistentRead(true)
+                .expressionAttributeNames(fields)
+                .projectionExpression("#id,#recipient,#sender,#title,#message,#created,#scheduled,#status,#actual").build();
+        Map<String, AttributeValue> item;
+        try { item = client.getItem(request).item(); }
+        catch (SdkException failure) { throw sdkFailure(DEPENDENCY_FAILURE, "Could not retrieve capsule", failure); }
+        if (item.isEmpty()) return Optional.empty();
+        if (!capsuleId.equals(storedText(item, "capsuleId"))) throw invalidRecord();
+        String recipient = storedText(item, "recipientId");
+        // Defer optional/status/time/content interpretation until the service confirms ownership.
+        return Optional.of(new StoredCapsuleDetail(capsuleId, recipient,
+                detailText(item, "senderId"), detailText(item, "title"), detailText(item, "message"),
+                detailText(item, "createdAt"), detailText(item, "unlockDateTime"),
+                detailText(item, "status"), detailText(item, "unlockedAt")));
+    }
+
+    private static String detailText(Map<String, AttributeValue> item, String field) {
+        var value = item.get(field);
+        return value == null ? null : value.s();
     }
 
     @Override

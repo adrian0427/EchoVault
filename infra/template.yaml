@@ -184,6 +184,51 @@ Resources:
             Path: /api/capsules
             Method: get
 
+  CapsuleDetailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Handler: edu.echovault.api.GetCapsuleDetailHandler::handleRequest
+      CodeUri: ../backend/target/echovault-backend.jar
+      MemorySize: 512
+      Timeout: 15
+      ReservedConcurrentExecutions:
+        Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
+      LoggingConfig:
+        LogGroup:
+          Ref: CapsuleDetailLogGroup
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          ALLOWED_FRONTEND_ORIGIN:
+            Ref: AllowedFrontendOrigin
+      # SAM adds basic logging; application access is one exact-table read only.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource:
+                Fn::GetAtt: [CapsuleTable, Arn]
+      Events:
+        GetCapsuleDetail:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: CapsuleApi
+            Path: /api/capsules/{capsuleId}
+            Method: get
+
+  CapsuleDetailLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:
+        Fn::Sub: /echovault/${AWS::StackName}/detail
+      RetentionInDays: 7
+
   CapsuleScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup
     Properties:
@@ -223,7 +268,7 @@ Resources:
       Handler: edu.echovault.api.UnlockCapsuleHandler::handleRequest
       CodeUri: ../backend/target/echovault-backend.jar
       MemorySize: 512
-      Timeout: 5
+      Timeout: 30
       ReservedConcurrentExecutions:
         Fn::If: [UseReservedConcurrency, {Ref: PerFunctionReservedConcurrency}, {Ref: 'AWS::NoValue'}]
       EventInvokeConfig:
@@ -232,7 +277,24 @@ Resources:
       LoggingConfig:
         LogGroup:
           Ref: UnlockCapsuleLogGroup
-      # SAM's generated role grants basic logging only. No database or queue access.
+      # Six bounded SDK calls (18s total) plus 12s initialization/application headroom.
+      Environment:
+        Variables:
+          CAPSULE_TABLE_NAME:
+            Ref: CapsuleTable
+          UNLOCK_EVENTS_QUEUE_URL:
+            Ref: UnlockEventsQueue
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource:
+                Fn::GetAtt: [CapsuleTable, Arn]
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource:
+                Fn::GetAtt: [UnlockEventsQueue, Arn]
 
   UnlockCapsuleLogGroup:
     Type: AWS::Logs::LogGroup
@@ -295,30 +357,50 @@ Resources:
         Variables:
           NOTIFICATIONS_TABLE_NAME:
             Ref: NotificationsTable
-      Policies:
-        - Version: '2012-10-17'
-          Statement:
-            - Effect: Allow
-              Action: dynamodb:PutItem
-              Resource:
-                Fn::GetAtt: [NotificationsTable, Arn]
-            - Effect: Allow
-              Action:
-                - sqs:ReceiveMessage
-                - sqs:DeleteMessage
-                - sqs:GetQueueAttributes
-                - sqs:ChangeMessageVisibility
-              Resource:
-                Fn::GetAtt: [UnlockEventsQueue, Arn]
+      Role:
+        Fn::GetAtt: [NotificationFunctionRole, Arn]
       Events:
         UnlockEvents:
           Type: SQS
           Properties:
             Queue:
               Fn::GetAtt: [UnlockEventsQueue, Arn]
-            BatchSize: 10
+            BatchSize: 1
             FunctionResponseTypes:
               - ReportBatchItemFailures
+
+  # Explicit role prevents SAM's SQS event source from adding a wildcard managed policy.
+  NotificationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: NotificationConsumer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource:
+                  Fn::GetAtt: [UnlockEventsQueue, Arn]
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource:
+                  Fn::GetAtt: [NotificationsTable, Arn]
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                # LogGroup.Arn already ends in :*, covering this group's log streams.
+                Resource:
+                  Fn::GetAtt: [NotificationLogGroup, Arn]
 
   NotificationLogGroup:
     Type: AWS::Logs::LogGroup
@@ -428,6 +510,12 @@ Resources:
         maxReceiveCount: 3
 
 Outputs:
+  CapsuleDetailFunctionName:
+    Value:
+      Ref: CapsuleDetailFunction
+  CapsuleDetailLogGroupName:
+    Value:
+      Ref: CapsuleDetailLogGroup
   CapsuleScheduleGroupName:
     Value:
       Ref: CapsuleScheduleGroup

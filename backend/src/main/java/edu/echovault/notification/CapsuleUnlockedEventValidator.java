@@ -35,13 +35,17 @@ public final class CapsuleUnlockedEventValidator {
         }
 
         if (!DEMO_USERS.contains(event.recipientId())
-                || !DEMO_USERS.contains(event.senderId())
-                || event.recipientId().equals(event.senderId())) {
+                || !DEMO_USERS.contains(event.senderId())) {
             throw new IllegalArgumentException("Invalid sender or recipient.");
         }
 
-        parseUtcInstant(event.unlockDateTime(), "unlockDateTime");
-        parseUtcInstant(event.unlockedAt(), "unlockedAt");
+        if (!event.capsuleId().matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+            throw new IllegalArgumentException("Invalid capsule ID.");
+        }
+        if (event.title().length() > 200) throw new IllegalArgumentException("Invalid title length.");
+        Instant scheduled = parseUtcInstant(event.unlockDateTime(), "unlockDateTime");
+        Instant actual = parseUtcInstant(event.unlockedAt(), "unlockedAt");
+        if (scheduled.isAfter(actual)) throw new IllegalArgumentException("Invalid unlock timestamp order.");
     }
 
     static Instant parseUtcInstant(String value, String field) {
@@ -52,7 +56,11 @@ public final class CapsuleUnlockedEventValidator {
         }
 
         try {
-            return Instant.parse(value);
+            Instant parsed = Instant.parse(value);
+            if (parsed.isBefore(Instant.parse("0000-01-01T00:00:00Z"))
+                    || parsed.isAfter(Instant.parse("9999-12-31T23:59:59.999999999Z")))
+                throw new IllegalArgumentException("Unsupported timestamp year.");
+            return parsed;
         } catch (DateTimeParseException exception) {
             throw new IllegalArgumentException(field + " must be a valid ISO-8601 timestamp.");
         }
