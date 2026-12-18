@@ -193,6 +193,7 @@ This verified the backend authorization and retrieval path after unlocking.
 - Switching demo accounts should not expose another account's private capsule information.
 - Loading, error, and retry states should be handled by the interface.
 - Existing notifications should remain visible if a refresh fails.
+- The intended recipient should be able to open the message after its scheduled unlock.
 
 **Actual result**
 
@@ -202,7 +203,26 @@ Adrian also reported limited headless Chrome checks, including application loadi
 
 The local frontend test suite verified retrieval failures, loading states, error messages, retries, and notification refresh failures.
 
-A complete independent browser walkthrough of the unlocked-message navigation flow remains outstanding. The automated frontend tests and limited headless browser checks should not be treated as a substitute for that full browser verification.
+### Independent browser walkthrough — December 18, 2026
+
+A complete independent browser walkthrough was performed using the local Vite frontend connected to the deployed AWS development API in `us-east-2`. The configured API endpoint was `https://rlg90380r7.execute-api.us-east-2.amazonaws.com/dev`.
+
+The walkthrough used two demo accounts and a capsule scheduled to unlock at 1:54 PM Pacific.
+
+| Scenario | Expected result | Actual result |
+|---|---|---|
+| Application loading | Application loads successfully | Passed |
+| Capsule creation as User 1 | Capsule created with `LOCKED` status and correct recipient and unlock time | Passed |
+| Received capsule as User 2 | Recipient can see the locked capsule | Passed |
+| Locked message access | Private message remains inaccessible | Passed; clicking the locked capsule did not open it |
+| Scheduled unlocking | Capsule becomes `UNLOCKED` after its scheduled time | Passed; status changed naturally |
+| Notification delivery | User 2 sees an unlock notification | Passed |
+| Unlocked message retrieval | User 2 can open the capsule and read the original message | Passed |
+| Account switching and privacy | User 1 cannot see or access User 2's received capsule or notification | Passed |
+
+All eight browser scenarios passed. The scheduled unlock was observed without manually triggering the unlock process.
+
+This walkthrough supplements the automated frontend tests and Adrian's earlier headless browser checks with an independent end-to-end browser verification of the recipient experience.
 
 ## 9. Duplicate event handling and idempotency
 
@@ -310,17 +330,16 @@ No end-to-end HTTP performance guarantee is inferred from individual Lambda exec
 | Live AWS service-failure injection | Not verified | No deliberate live service failure injection |
 | Failed-publication recovery | Not verified | Sprint 4 recovery work remains |
 | Actual DLQ exhaustion and replay | Not verified | Configuration inspected; runtime recovery not exercised |
-| Full independent browser walkthrough | Pending | Limited headless checks only |
+| Full independent browser walkthrough | Passed | 8 manual browser scenarios; local frontend connected to deployed AWS development API |
 
 ## 14. Remaining limitations
 
 The following must not be represented as completed verification:
 
-1. A full independent browser walkthrough of the complete unlocked-message journey.
-2. Live injection of DynamoDB, EventBridge, or SQS service failures.
-3. Live failed-notification-publication recovery.
-4. Durable detection and operator recovery of missing notification publication.
-5. Actual DLQ exhaustion, inspection, and replay.
+1. Live injection of DynamoDB, EventBridge, or SQS service failures.
+2. Live failed-notification-publication recovery.
+3. Durable detection and operator recovery of missing notification publication.
+4. Actual DLQ exhaustion, inspection, and replay.
 
 The primary AWS lifecycle and controlled duplicate scenarios passed, but those results do not replace the outstanding recovery work.
 
