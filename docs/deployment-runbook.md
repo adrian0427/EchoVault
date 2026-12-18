@@ -6,6 +6,172 @@ and Batch 5C scheduled invocation verification passed on December 9, 2026 Pacifi
 (December 10 UTC). Historical Sprint 1 and Batch 0 records below remain checkpoint
 results. Future deployments, capsule creation and cleanup require separate authorization.
 
+## Sprint 3 Batch 5A consumer IAM correction
+
+Reviewed December 17, 2026 Pacific, starting from clean `feat/sprint-3-backend` at
+`5c62a194a6d36f29634e6aefb864aa9cf71fe11d`. Only the consumer role and these deployment /
+[integration evidence](sprint-3-integration-verification.md#batch-5a-consumer-iam-correction--december-17-2026-pacific)
+documents changed. No application rebuild was needed. Existing 872 backend / 51 frontend
+tests, frontend lint/build and six-handler packaging evidence are reused, not new test runs.
+SAM lint and git diff --check passed. The reused JAR remains **18,435,469 bytes**, SHA-256
+`7031a61bec88ad67c25629e551dad06b6e851430639249e6cc3dee62ff5bcc18`.
+
+STS confirmed account `626537716888` using profile `echovault`, region `us-east-2`.
+Current IPv4 GET returned HTTP 200. All four deployed parameters, including the exact
+three approved CIDR entries, were preserved; network values are deliberately omitted here.
+Environment remains dev, origin http://localhost:5173, reservation parameter 0 (omit
+reservations). API remains Regional IPv4 with matching allow and explicit deny conditions.
+No network expansion was proposed.
+
+### Rejected proposal — never execute
+
+`arn:aws:cloudformation:us-east-2:626537716888:changeSet/samcli-deploy1797553267/d50488e3-2854-42a4-a097-eeb7d930b533`
+
+The processed consumer role combined an exact-queue inline policy with managed
+AWSLambdaSQSQueueExecutionRole, granting ReceiveMessage/DeleteMessage/GetQueueAttributes
+on every queue. AWSLambdaBasicExecutionRole also granted account-wide log creation/writes.
+The narrower inline Allow did not restrict these additional grants. This proposal remains
+unexecuted and was not deleted; deletion needs separate authorization.
+
+### Corrected proposal — unexecuted, awaiting review
+
+New change-set ARN:
+
+```text
+arn:aws:cloudformation:us-east-2:626537716888:changeSet/samcli-deploy1797554164/26c28c63-282a-4a5d-8ef0-86076f781ac7
+```
+
+Status **CREATE_COMPLETE**, ExecutionStatus **AVAILABLE**. Created with SAM's explicit
+`--no-execute-changeset`, existing artifact bucket/prefix and exact deployed parameters.
+All six functions use the same previously verified artifact object; no rebuild occurred.
+The source IAM correction remains uncommitted and is included in this proposal; the
+starting commit identifies the application baseline, not a commit containing the correction.
+
+Mandatory inspection of the fully transformed template confirmed:
+
+| Consumer permission | Rejected effective grants | Corrected effective grants |
+|---|---|---|
+| ReceiveMessage, DeleteMessage, GetQueueAttributes | All SQS queues, plus scoped inline Allow | UnlockEventsQueue ARN only |
+| ChangeMessageVisibility | UnlockEventsQueue ARN | Removed; existing handler/mapping requires no custom visibility operation |
+| PutItem | NotificationsTable ARN | Same exact table ARN |
+| CreateLogStream, PutLogEvents | All log resources via managed policies | NotificationLogGroup ARN only |
+| CreateLogGroup | All log resources | Removed; CloudFormation creates the group |
+| Managed policies | BasicExecutionRole and SQSQueueExecutionRole | None |
+
+The explicit NotificationFunctionRole keeps the formerly generated logical ID, has no
+custom RoleName and trusts only lambda.amazonaws.com through sts:AssumeRole. Function.Role
+references its ARN; the function Policies property is removed. LogGroup.GetAtt Arn already
+ends in `:*`, verified against live existing groups and the
+[AWS return-value reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-logs-loggroup.html#aws-resource-logs-loggroup-return-values).
+Use it directly to cover the managed group and its streams, without an additional suffix.
+No consumer aggregate grant allows access to other queues or tables. The three required
+SQS mapping permissions remain, as do batch size one and ReportBatchItemFailures.
+Producer SendMessage remains exact-queue scoped; other IAM definitions are identical.
+
+There are **33 processed resources**, the same logical IDs as the rejected proposal;
+only NotificationFunctionRole's definition differs. The raw SAM template now has 20
+resources because the role is explicit. Ref/GetAtt/Sub/DependsOn inspection found no cycle:
+role → queue/table/log group, function → role, mapping → function/queue. No queue, table or
+log group references the consumer function or role.
+
+### Complete corrected resource-change matrix
+
+This is the full resource-level describe-change-set result, including the two IAM ARN
+dependency reevaluations. All modifications have Replacement=False. A dash indicates
+replacement is not applicable to an addition/removal.
+
+| Logical resource | CloudFormation type | Action | Replacement | Assessment |
+|---|---|---|---|---|
+| CapsuleApiDeploymentc30597cdf8 | AWS::ApiGateway::Deployment | Remove | — | Expected obsolete snapshot; existing physical deployment ric442 |
+| CapsuleApiDeploymentcd05d1dfc0 | AWS::ApiGateway::Deployment | Add | — | Expected new route snapshot |
+| CapsuleApiStage | AWS::ApiGateway::Stage | Modify | False | Activate new API snapshot in dev |
+| CapsuleApi | AWS::ApiGateway::RestApi | Modify | False | Add detail/notification routes; retain API identity/policy |
+| CapsuleDetailFunctionGetCapsuleDetailPermissionStage | AWS::Lambda::Permission | Add | — | New detail route invocation |
+| CapsuleDetailFunctionRole | AWS::IAM::Role | Add | — | Exact-table detail reads |
+| CapsuleDetailFunction | AWS::Lambda::Function | Add | — | Authorized private detail handler |
+| CapsuleDetailLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day detail logs |
+| CreateCapsuleFunctionRole | AWS::IAM::Role | Modify | False | Scheduler role ARN dependency reevaluation; policy unchanged |
+| CreateCapsuleFunction | AWS::Lambda::Function | Modify | False | Combined application artifact |
+| ListCapsulesFunction | AWS::Lambda::Function | Modify | False | Combined application artifact |
+| ListNotificationsFunctionListNotificationsPermissionStage | AWS::Lambda::Permission | Add | — | New notifications route invocation |
+| ListNotificationsFunctionRole | AWS::IAM::Role | Add | — | Exact-table Query |
+| ListNotificationsFunction | AWS::Lambda::Function | Add | — | Recipient notification listing |
+| ListNotificationsLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day listing logs |
+| NotificationFunctionRole | AWS::IAM::Role | Add | — | Corrected explicit queue/table/log-group scope |
+| NotificationFunctionUnlockEvents | AWS::Lambda::EventSourceMapping | Add | — | Existing declared batch-one SQS integration |
+| NotificationFunction | AWS::Lambda::Function | Add | — | Existing declared consumer handler |
+| NotificationLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day consumer logs |
+| NotificationsTable | AWS::DynamoDB::Table | Add | — | Recipient/event-key notification persistence |
+| SchedulerExecutionRole | AWS::IAM::Role | Modify | False | Unlock function ARN dependency reevaluation; policy unchanged |
+| UnlockCapsuleFunctionRole | AWS::IAM::Role | Modify | False | Exact capsule-table access and queue SendMessage |
+| UnlockCapsuleFunction | AWS::Lambda::Function | Modify | False | Combined artifact, queue environment and 30-second timeout |
+| UnlockEventsDeadLetterQueue | AWS::SQS::Queue | Add | — | Encrypted 14-day DLQ |
+| UnlockEventsQueue | AWS::SQS::Queue | Add | — | Encrypted four-day queue, visibility 120s, redrive count 3 |
+
+Totals: **16 Add, 8 Modify, 1 Remove**, identical to the rejected proposal's resource matrix.
+Only the obsolete stateless API deployment snapshot is removed. No existing table/GSI,
+Scheduler group, API, function, stage or role is deleted/replaced. CapsuleTable/GSI have no
+proposed changes; this finding does not add deletion protection or retention policies.
+The API deployment/stage update activates the new routes; the source network policy itself
+is unchanged. No unexpected destructive change or additional application IAM grant remains.
+
+After preparation the live stack was still UPDATE_COMPLETE with its unchanged update
+timestamp `2026-12-10T04:37:44.013000+00:00`; all 18 existing physical resource identities
+matched the pre-preparation inventory. No new role, table, queue, mapping or Lambda was
+applied. The rejected proposal also remained AVAILABLE/unexecuted.
+
+### Batch 5B — commands for later explicit execution approval
+
+These commands were prepared, **not run**. Before execution, recheck account identity,
+change-set availability, stack drift/parameters and continued approval of the exact ARN.
+Do not rerun SAM as a substitute for executing the reviewed snapshot.
+
+```bash
+aws sts get-caller-identity --profile echovault --region us-east-2
+
+aws cloudformation describe-change-set \
+  --stack-name echovault-dev \
+  --change-set-name arn:aws:cloudformation:us-east-2:626537716888:changeSet/samcli-deploy1797554164/26c28c63-282a-4a5d-8ef0-86076f781ac7 \
+  --query '{Status:Status,ExecutionStatus:ExecutionStatus}' \
+  --profile echovault --region us-east-2
+
+aws cloudformation execute-change-set \
+  --stack-name echovault-dev \
+  --change-set-name arn:aws:cloudformation:us-east-2:626537716888:changeSet/samcli-deploy1797554164/26c28c63-282a-4a5d-8ef0-86076f781ac7 \
+  --profile echovault --region us-east-2
+
+aws cloudformation wait stack-update-complete \
+  --stack-name echovault-dev --profile echovault --region us-east-2
+
+aws cloudformation describe-stacks \
+  --stack-name echovault-dev --query 'Stacks[0].{Status:StackStatus,Outputs:Outputs}' \
+  --profile echovault --region us-east-2
+```
+
+After an approved execution, check the physical consumer role's attached/inline policies,
+new log group/mapping status, code hashes for all six functions, table/GSI identities,
+queue attributes, API endpoint/policy/stage and network GET/CORS. These read-only checks
+precede separately approved Batch 5C capsule creation, invocation or message sends.
+
+Recommendation: the identified IAM blocker is resolved in the prepared snapshot; proceed
+to human review for separate Batch 5B execution authorization. Remaining risks are unmeasured
+cold-start/concurrency/consumer latency, live SQS and retry/DLQ behavior, browser/network
+limitations, and producer send/mark ambiguity with no automatic recovery before queue
+acceptance. Exactly-once publication and automatic replay of retained Sprint 2 capsules
+are not promised. Current local evidence is not live Sprint 3 acceptance evidence.
+The IAM correction does not implement recovery stories #6/#90.
+
+Suggested commit message (not executed):
+
+```text
+fix(infra): scope notification consumer IAM to stack resources (#32, #43)
+
+Refs #5, #39, #70, #71
+```
+
+No staging, commit, push, change-set execution, Lambda invocation, capsule creation, SQS
+message send, GitHub issue modification or deletion of the rejected change set occurred.
+
 ## Combined Sprint 3 local readiness — not deployed
 
 PRs #91 and #92 were verified merged; origin/main was merged normally into the local

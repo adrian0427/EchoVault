@@ -4,6 +4,57 @@ Verified locally December 17, 2026 Pacific. Stories **#5, #32, #39**; Tasks **#3
 #43, #66–71**. This records combined implementation and offline evidence, not deployment,
 live SQS/DynamoDB execution, browser verification or recipient delivery.
 
+## Batch 5A consumer IAM correction — December 17, 2026 Pacific
+
+Starting branch `feat/sprint-3-backend`, commit
+`5c62a194a6d36f29634e6aefb864aa9cf71fe11d`, with a clean working tree.
+The earlier integration sections below are historical local checkpoints. Batch 5A's
+processed-template inspection subsequently found that SAM attached both
+AWSLambdaBasicExecutionRole and AWSLambdaSQSQueueExecutionRole to the implicit consumer
+role. IAM Allow grants combine: the exact-queue inline policy did not restrict the
+managed policy's ReceiveMessage/DeleteMessage/GetQueueAttributes on every queue.
+That proposed role was never deployed.
+
+The correction defines explicit `NotificationFunctionRole` (the same logical ID as the
+previously generated role, with no custom physical name), assigns its ARN through
+NotificationFunction.Role, and removes the function Policies property. Only the Lambda
+service principal may assume it. One inline policy grants:
+
+| Actions | Resource |
+|---|---|
+| sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes | GetAtt UnlockEventsQueue.Arn only |
+| dynamodb:PutItem | GetAtt NotificationsTable.Arn only |
+| logs:CreateLogStream, logs:PutLogEvents | GetAtt NotificationLogGroup.Arn only |
+
+No managed policies or logs:CreateLogGroup are needed: CloudFormation creates the log
+group. The existing code/configuration does not require sqs:ChangeMessageVisibility,
+so that prior inline grant is removed. The batch-one mapping and ReportBatchItemFailures
+remain unchanged. Live existing stack log groups confirmed the ARN suffix `:*`;
+[AWS's LogGroup return-value reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-logs-loggroup.html#aws-resource-logs-loggroup-return-values)
+confirms GetAtt Arn already contains it. Use this ARN directly; appending `:log-stream:*`
+would produce an incorrect suffix. Its wildcard covers streams only inside this group.
+The role depends on the queue, table and managed log group, none of which depends on the
+consumer role/function; the function depends on its role and the mapping on the function.
+
+A parsed comparison against HEAD confirms every other resource, parameter and output is
+identical. Raw resource count is now 20; the processed role already existed in the rejected
+proposal, so no second consumer role or mapping is introduced. Producer exact-queue
+SendMessage, queue encryption/visibility/retention/redrive, 20-second consumer and 30-second
+unlock timeouts, table/GSI, Scheduler, API routes/Regional IPv4/allowlist/explicit deny,
+CORS/throttling and seven-day logs are preserved. No Java or frontend file changed.
+
+SAM lint and git diff --check passed for the correction. The existing application evidence
+is reused: 872 backend tests (zero failures/errors/skips), 51 frontend tests, frontend lint
+and production build, and all six handlers packaged. These suites were not rerun for an
+IAM/documentation-only change. The Batch 5A artifact was rechecked without rebuilding:
+18,435,469 bytes; SHA-256
+`7031a61bec88ad67c25629e551dad06b6e851430639249e6cc3dee62ff5bcc18`.
+The older artifact hash below remains a historical build result.
+
+See the [deployment runbook's corrected Batch 5A review](deployment-runbook.md#sprint-3-batch-5a-consumer-iam-correction)
+for the new unexecuted change set, transformed IAM acceptance evidence, complete resource
+matrix and Batch 5B command. Deployment and end-to-end Sprint 3 behavior remain unverified.
+
 ## Baselines, merge verification and history
 
 | Checkpoint | Commit / result |

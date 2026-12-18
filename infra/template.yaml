@@ -357,21 +357,8 @@ Resources:
         Variables:
           NOTIFICATIONS_TABLE_NAME:
             Ref: NotificationsTable
-      Policies:
-        - Version: '2012-10-17'
-          Statement:
-            - Effect: Allow
-              Action: dynamodb:PutItem
-              Resource:
-                Fn::GetAtt: [NotificationsTable, Arn]
-            - Effect: Allow
-              Action:
-                - sqs:ReceiveMessage
-                - sqs:DeleteMessage
-                - sqs:GetQueueAttributes
-                - sqs:ChangeMessageVisibility
-              Resource:
-                Fn::GetAtt: [UnlockEventsQueue, Arn]
+      Role:
+        Fn::GetAtt: [NotificationFunctionRole, Arn]
       Events:
         UnlockEvents:
           Type: SQS
@@ -381,6 +368,39 @@ Resources:
             BatchSize: 1
             FunctionResponseTypes:
               - ReportBatchItemFailures
+
+  # Explicit role prevents SAM's SQS event source from adding a wildcard managed policy.
+  NotificationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: NotificationConsumer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource:
+                  Fn::GetAtt: [UnlockEventsQueue, Arn]
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource:
+                  Fn::GetAtt: [NotificationsTable, Arn]
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                # LogGroup.Arn already ends in :*, covering this group's log streams.
+                Resource:
+                  Fn::GetAtt: [NotificationLogGroup, Arn]
 
   NotificationLogGroup:
     Type: AWS::Logs::LogGroup
