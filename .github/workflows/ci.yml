@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AWS_EC2_METADATA_DISABLED: 'true'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Test and package backend
+        run: mvn --batch-mode --no-transfer-progress clean verify
+      - name: Verify shaded JAR and report provenance
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import zipfile
+
+          artifact = Path('target/echovault-backend.jar')
+          assert artifact.is_file() and artifact.stat().st_size > 0, 'Missing or empty backend JAR'
+          with zipfile.ZipFile(artifact) as archive:
+              entries = set(archive.namelist())
+          handlers = ['CreateCapsuleHandler', 'ListCapsulesHandler', 'GetCapsuleDetailHandler',
+                      'UnlockCapsuleHandler', 'ListNotificationsHandler']
+          required = [f'edu/echovault/api/{name}.class' for name in handlers]
+          required += ['edu/echovault/notification/NotificationSqsHandler.class',
+                       'edu/echovault/recovery/NotificationRecoveryCommand.class']
+          missing = sorted(set(required) - entries)
+          assert not missing, f'Missing runtime classes: {missing}'
+          print(f'Backend artifact: {artifact}; bytes={artifact.stat().st_size}')
+          print(f'SHA-256: {hashlib.sha256(artifact.read_bytes()).hexdigest()}')
+          PY
+      - name: Upload backend deployment JAR
+        uses: actions/upload-artifact@v7
+        with:
+          name: echovault-backend
+          path: backend/target/echovault-backend.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  frontend:
+    name: Frontend verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          # Locked jsdom requires ^24.15.0 (or another supported major range).
+          node-version: '24.15.0'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Test frontend without watch mode
+        run: npm run test:run
+      - name: Lint frontend
+        run: npm run lint
+      - name: Build frontend
+        run: npm run build
+      - name: Verify production entry point
+        run: test -s dist/index.html
+      - name: Upload frontend production build
+        uses: actions/upload-artifact@v7
+        with:
+          name: echovault-frontend
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 7
