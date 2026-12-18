@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: EchoVault Sprint 2 scheduled creation, metadata API, and invocation-only unlock target.
+Description: EchoVault serverless time capsule application with recipient-authorized API access, EventBridge scheduled unlocking, DynamoDB persistence, and SQS notification processing.
 
 Parameters:
   Environment:

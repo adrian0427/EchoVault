@@ -49,11 +49,6 @@ public final class UnlockCapsuleHandler implements RequestStreamHandler {
         } catch (IllegalArgumentException failure) {
             throw invalidEvent();
         }
-        try {
-            if (context == null || context.getLogger() == null) throw new IllegalStateException();
-        } catch (RuntimeException failure) {
-            throw new IllegalStateException("Invocation logging unavailable.");
-        }
         UnlockService.Result result;
         try { result = workflow.apply(id); }
         catch (edu.echovault.notification.PublicationException failure) {
@@ -74,27 +69,30 @@ public final class UnlockCapsuleHandler implements RequestStreamHandler {
         output.write(JsonSupport.MAPPER.writeValueAsBytes(response));
     }
 
-    private static void diagnostic(Context context, String id, String outcome, boolean transitioned) throws IOException {
+    private static void diagnostic(Context context, String id, String outcome, boolean transitioned) {
         var log = JsonSupport.MAPPER.createObjectNode().put("event", "scheduled_unlock_processed")
                 .put("schemaVersion", 1).put("capsuleId", id).put("stage", "unlock")
-                .put("outcome", outcome).put("transitionConfirmed", transitioned);
+                .put("outcome", outcome).put("transitionConfirmed", transitioned)
+                .put("timestamp", java.time.Instant.now().toString());
         try {
             String requestId = context.getAwsRequestId();
             if (requestId != null && requestId.matches("[A-Za-z0-9-]{1,128}")) log.put("lambdaRequestId", requestId);
             context.getLogger().log(JsonSupport.MAPPER.writeValueAsString(log) + "\n");
-        } catch (RuntimeException failure) {
-            throw new IllegalStateException("Invocation logging unavailable.");
+        } catch (Exception ignored) {
+            // Diagnostics must not change a completed workflow or mask its original failure.
         }
     }
 
-    private static void publicationDiagnostic(Context context, String id, String category) throws IOException {
+    private static void publicationDiagnostic(Context context, String id, String category) {
         var log = JsonSupport.MAPPER.createObjectNode().put("event", "unlock_publication_failed")
-                .put("capsuleId", id).put("stage", "publication").put("category", category);
+                .put("capsuleId", id).put("eventId", "capsule-unlocked:" + id)
+                .put("stage", "publication").put("category", category)
+                .put("timestamp", java.time.Instant.now().toString());
         try {
             String requestId = context.getAwsRequestId();
             if (requestId != null && requestId.matches("[A-Za-z0-9-]{1,128}")) log.put("lambdaRequestId", requestId);
             context.getLogger().log(JsonSupport.MAPPER.writeValueAsString(log) + "\n");
-        } catch (RuntimeException failure) { throw new IllegalStateException("Invocation logging unavailable."); }
+        } catch (Exception ignored) { /* Preserve the original publication outcome. */ }
     }
 
     private static IllegalArgumentException invalidEvent() {

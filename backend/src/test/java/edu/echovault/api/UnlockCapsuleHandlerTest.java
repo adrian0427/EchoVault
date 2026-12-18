@@ -92,9 +92,8 @@ class UnlockCapsuleHandlerTest {
         invoke(VALID);
         verify(logger).log(argThat((String line) -> !line.contains(SECRET) && !line.contains("lambdaRequestId")));
         doThrow(new IllegalStateException(SECRET)).when(logger).log(anyString());
-        var failure = assertThrows(IllegalStateException.class, () -> invoke(VALID));
-        assertEquals("Invocation logging unavailable.", failure.getMessage());
-        assertNull(failure.getCause());
+        assertDoesNotThrow(() -> invoke(VALID));
+        verify(service, times(2)).apply(ID);
     }
 
     @Test
@@ -130,15 +129,13 @@ class UnlockCapsuleHandlerTest {
         assertThrows(IllegalArgumentException.class, () -> lazy.handleRequest(new ByteArrayInputStream("{}".getBytes(StandardCharsets.UTF_8)),new ByteArrayOutputStream(),context));
     }
 
-    @Test void missingLoggerPreventsMutation() {
-        assertThrows(IllegalStateException.class, () -> invoke(VALID));verify(service,never()).apply(any());
+    @Test void missingLoggerDoesNotChangeWorkflowOutcome() {
+        assertDoesNotThrow(() -> invoke(VALID)); verify(service).apply(ID);
     }
 
-    @Test void loggerLookupFailureIsSanitizedBeforeMutation() {
+    @Test void loggerLookupFailureDoesNotChangeWorkflowOutcome() {
         when(context.getLogger()).thenThrow(new IllegalStateException(SECRET));
-        var failure=assertThrows(IllegalStateException.class,()->invoke(VALID));
-        assertEquals("Invocation logging unavailable.",failure.getMessage());assertNull(failure.getCause());
-        verify(service,never()).apply(any());
+        assertDoesNotThrow(() -> invoke(VALID)); verify(service).apply(ID);
     }
 
     private String invoke(String json) throws Exception {

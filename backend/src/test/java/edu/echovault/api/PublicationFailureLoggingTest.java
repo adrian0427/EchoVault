@@ -25,4 +25,17 @@ class PublicationFailureLoggingTest {
         assertEquals("publication",log.get("stage").asText());assertEquals(reason.name(),log.get("category").asText());assertEquals(id,log.get("capsuleId").asText());
         assertFalse(capture.getValue().contains("PRIVATE_MESSAGE_SENTINEL"));assertFalse(log.has("lambdaRequestId"));assertFalse(log.has("message"));
     }
+    @org.junit.jupiter.api.Test
+    void loggerFailureCannotMaskOriginalPublicationFailure() {
+        var handler = new UnlockCapsuleHandler((Function<String, UnlockService.Result>) id -> {
+            throw new PublicationException(PublicationException.Reason.OUTCOME_UNKNOWN);
+        });
+        var context = mock(Context.class);
+        when(context.getLogger()).thenThrow(new IllegalStateException("PRIVATE_MESSAGE_SENTINEL"));
+        var error = assertThrows(PublicationException.class, () -> handler.handleRequest(
+                new ByteArrayInputStream("{\"schemaVersion\":1,\"capsuleId\":\"550e8400-e29b-41d4-a716-446655440000\"}".getBytes(StandardCharsets.UTF_8)),
+                new ByteArrayOutputStream(), context));
+        assertEquals(PublicationException.Reason.OUTCOME_UNKNOWN, error.reason());
+        assertNull(error.getCause());
+    }
 }
