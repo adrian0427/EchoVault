@@ -32,6 +32,34 @@ public final class UnlockService {
         this.publisher = Objects.requireNonNull(publisher);
     }
 
+    public enum RecoveryState { ELIGIBLE, ALREADY_PUBLISHED, MISSING, INELIGIBLE }
+
+    /** Operator discovery validation; strong message-free read, never writes or publishes. */
+    public RecoveryState publicationRecoveryState(String capsuleId) {
+        StoredUnlockCapsule stored = recoverySnapshot(capsuleId);
+        if (stored == null) return RecoveryState.MISSING;
+        if (!"UNLOCKED".equals(stored.status())) return RecoveryState.INELIGIBLE;
+        return stored.notificationPublished() ? RecoveryState.ALREADY_PUBLISHED : RecoveryState.ELIGIBLE;
+    }
+
+    /** #90/#73: re-read and validate; this entry point cannot execute an unlock transition. */
+    public Result recoverPublication(String capsuleId) {
+        if (publisher == null) throw new IllegalStateException("Recovery publisher is required.");
+        StoredUnlockCapsule stored = recoverySnapshot(capsuleId);
+        if (stored == null) return result(Outcome.MISSING);
+        if (!"UNLOCKED".equals(stored.status())) return result(Outcome.INELIGIBLE);
+        return complete(Outcome.ALREADY_UNLOCKED, stored);
+    }
+
+    private StoredUnlockCapsule recoverySnapshot(String capsuleId) {
+        CapsuleDetailService.validateCapsuleId(capsuleId);
+        Instant now = clock.instant();
+        checkRange(now);
+        StoredUnlockCapsule stored = read(capsuleId, false);
+        if (stored != null) validate(stored, capsuleId, now);
+        return stored;
+    }
+
     public Result unlock(String capsuleId) {
         CapsuleDetailService.validateCapsuleId(capsuleId);
         Instant now = clock.instant(); // One eligibility/actual-time authority; never recomputed for the write.

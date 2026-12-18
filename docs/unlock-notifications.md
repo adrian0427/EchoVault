@@ -1,5 +1,14 @@
 # Unlock notification producer contract and integration
 
+## Sprint 4 Batch 1 local recovery — not deployed
+
+[Failure recovery](failure-recovery.md) documents the new bounded, report-only-by-default
+operator discovery/retry command, UNLOCKED-only recovery entry point, safe diagnostics,
+local verification and the separately approved live recovery/DLQ plan. It reuses existing
+conditional persistence and deterministic events; no application Scan permissions or AWS
+resources were added. Earlier missing-recovery statements below describe historical
+checkpoints. Actual live failed-publication recovery and DLQ replay remain unverified.
+
 ## Verified Sprint 3 status — December 18, 2026 Pacific
 
 Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed

@@ -44,6 +44,7 @@ public final class NotificationSqsHandler
         }
 
         for (SQSEvent.SQSMessage message : event.getRecords()) {
+            CapsuleUnlockedEvent validated = null;
             try {
                 if (message == null || message.getMessageId() == null) {
                     throw new IllegalArgumentException(
@@ -53,8 +54,10 @@ public final class NotificationSqsHandler
                 CapsuleUnlockedEvent unlockedEvent =
                         NotificationEventParser.parse(message.getBody());
 
+                validated = unlockedEvent;
                 serviceSupplier.get().process(unlockedEvent);
             } catch (RuntimeException exception) {
+                failureDiagnostic(context, message, validated, exception);
                 if (message != null && message.getMessageId() != null) {
                     failures.add(new SQSBatchResponse.BatchItemFailure(
                             message.getMessageId()));
@@ -64,4 +67,28 @@ public final class NotificationSqsHandler
 
         return new SQSBatchResponse(failures);
     }
+    private static void failureDiagnostic(Context context, SQSEvent.SQSMessage message,
+                                          CapsuleUnlockedEvent validated, RuntimeException failure) {
+        try {
+            if (context == null || context.getLogger() == null) return;
+            var log = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+                    .put("event", "notification_processing_failed").put("stage", "consumer")
+                    .put("timestamp", java.time.Instant.now().toString())
+                    .put("category", validated == null ? "INVALID_EVENT"
+                            : failure instanceof edu.echovault.storage.NotificationStorageException known
+                            ? known.reason().name() : "DEPENDENCY_FAILURE")
+                    .put("outcome", "RETRY_PENDING");
+            if (validated != null) {
+                log.put("capsuleId", validated.capsuleId()).put("eventId", validated.eventId());
+            }
+            String request = context.getAwsRequestId();
+            if (request != null && request.matches("[A-Za-z0-9-]{1,128}")) log.put("lambdaRequestId", request);
+            if (message != null && message.getMessageId() != null
+                    && message.getMessageId().matches("[A-Za-z0-9-]{1,128}")) log.put("sqsMessageId", message.getMessageId());
+            context.getLogger().log(log.toString() + "\n");
+        } catch (RuntimeException ignored) {
+            // The partial batch failure, never diagnostics, controls retry eligibility.
+        }
+    }
+
 }
