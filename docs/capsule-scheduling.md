@@ -1,4 +1,23 @@
-# Capsule scheduling: deployed Sprint 2 and local Sprint 3
+# Capsule scheduling: Sprint 2 history and verified Sprint 3
+
+## Verified Sprint 3 status — December 18, 2026 Pacific
+
+Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
+and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
+recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
+Briggs independently verified eight browser scenarios in merged PR #94. See the
+[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
+current combined tests and limitations. The owner’s infrastructure-only allowlist update
+preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
+API contracts. Regional IPv4 and the explicit deny remain in place.
+
+Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
+invocation-only and pending-verification statements describe those checkpoints and are
+superseded by this status for current behavior. Failed-publication discovery/recovery and
+actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
+Demo-user headers are classroom identity selectors, not production authentication.
+
+## Historical implementation and verification checkpoints
 
 ## Combined Sprint 3 Batch 4 local integration
 
@@ -248,7 +267,7 @@ do not attach raw SDK exceptions or reuse private request data for logging.
 is carried. This event identifies the authoritative stored capsule; it is not proof
 of eligibility or authorization to unlock. The local Sprint 3 Batch 2 Unlock Lambda
 retrieves authoritative state, validates eligibility and conditionally updates it as
-described above. The deployed Sprint 2 target still only logs invocation.
+described above. The Sprint 2 target logged invocation only; the deployed Sprint 3 target performs the conditional unlock and publication workflow.
 This invocation payload is separate from the Sprint 3 SQS notification event below.
 
 ## Implemented Batch 2 EventBridge configuration
@@ -671,7 +690,7 @@ no cleanup is authorized here.
 
 ## Temporary UnlockCapsuleHandler
 
-Historical Sprint 2 implementation, still deployed. Local Sprint 3 Batch 2 replaces
+Historical Sprint 2 implementation, replaced in the Sprint 3 deployment. Batch 2 replaces
 this behavior as described above; this marker remains historical evidence only.
 
 A RequestStreamHandler validates the actual JSON object: exactly schemaVersion integer

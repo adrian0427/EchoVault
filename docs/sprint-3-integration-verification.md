@@ -1,5 +1,24 @@
 # Sprint 3 combined integration and review corrections
 
+## Verified Sprint 3 status — December 18, 2026 Pacific
+
+Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
+and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
+recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
+Briggs independently verified eight browser scenarios in merged PR #94. See the
+[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
+current combined tests and limitations. The owner’s infrastructure-only allowlist update
+preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
+API contracts. Regional IPv4 and the explicit deny remain in place.
+
+Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
+invocation-only and pending-verification statements describe those checkpoints and are
+superseded by this status for current behavior. Failed-publication discovery/recovery and
+actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
+Demo-user headers are classroom identity selectors, not production authentication.
+
+## Historical implementation and verification checkpoints
+
 Verified locally December 17, 2026 Pacific. Stories **#5, #32, #39**; Tasks **#33–38,
 #43, #66–71**. This records combined implementation and offline evidence, not deployment,
 live SQS/DynamoDB execution, browser verification or recipient delivery.

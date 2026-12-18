@@ -1,5 +1,24 @@
 # EchoVault capsule API
 
+## Verified Sprint 3 status — December 18, 2026 Pacific
+
+Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
+and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
+recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
+Briggs independently verified eight browser scenarios in merged PR #94. See the
+[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
+current combined tests and limitations. The owner’s infrastructure-only allowlist update
+preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
+API contracts. Regional IPv4 and the explicit deny remain in place.
+
+Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
+invocation-only and pending-verification statements describe those checkpoints and are
+superseded by this status for current behavior. Failed-publication discovery/recovery and
+actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
+Demo-user headers are classroom identity selectors, not production authentication.
+
+## Historical implementation and verification checkpoints
+
 Sprint 2 scheduled creation and recipient metadata listing are deployed in AWS
 `us-east-2` at source commit `676dd19`. Successful creation returns HTTP 201 with
 `LOCKED` after schedule and conditional persistence confirmation. The temporary target
@@ -8,7 +27,7 @@ with deployment and live verification still pending. See the durable
 [Sprint 2 verification record](sprint-2-verification.md) and
 [deployment runbook](deployment-runbook.md).
 
-## Combined Sprint 3 local API and frontend integration
+## Historical combined Sprint 3 local API and frontend integration
 
 Story #5/#32/#39 and Tasks #33–38/#43/#66–71 are integrated locally following PRs #91
 and #92. See [combined evidence](sprint-3-integration-verification.md),
@@ -59,7 +78,7 @@ protect POST, listing, polling and private-detail responses, including user1→u
 while requests remain pending. Existing effect cleanup and poll cleanup remain intact.
 The demo selector is not authenticated identity; this remains a classroom security limitation.
 
-## Current Sprint 2 verification
+## Historical Sprint 2 verification
 
 Batch 5B deployed the reviewed change set with `UPDATE_COMPLETE`, retained the original
 API/table/GSI identities, and verified all three Lambda code hashes and scoped IAM.
@@ -604,8 +623,8 @@ HTTP **200** returns a JSON array with exactly five fields per record:
 
 When no capsules exist, HTTP **200** returns `[]`, never null. `sender` is the stable
 demo-user identifier. Supported stored statuses are `PENDING`, `LOCKED`, and `UNLOCKED`.
-Listing preserves the stored status even when the unlock time has passed. No automatic
-unlocking or status transitions are implemented.
+Listing returns stored status and does not itself trigger a transition. The deployed
+Sprint 3 scheduled Unlock Lambda conditionally updates eligible capsules to UNLOCKED.
 
 The response never includes `message`, `recipientId`, `createdAt`, or other internal
 fields, regardless of status. It cannot be used to retrieve an unlocked message's contents.
@@ -685,7 +704,7 @@ Existing pagination tests cover subsequent pages, including empty intermediate p
 `StorageFailureLoggingTest` covers both handlers, safe metadata, client/service failures,
 and logger failure. These tests do not establish live AWS availability.
 
-## Deployment configuration and verified status
+## Historical deployment configuration and verification
 
 `infra/template.yaml` is an AWS SAM template. All four local CodeUri entries point to
 the shared shaded JAR: three existing Sprint 2 functions plus the undeployed Sprint 3

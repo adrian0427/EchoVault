@@ -1,11 +1,30 @@
 # Unlock notification producer contract and integration
 
+## Verified Sprint 3 status — December 18, 2026 Pacific
+
+Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
+and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
+recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
+Briggs independently verified eight browser scenarios in merged PR #94. See the
+[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
+current combined tests and limitations. The owner’s infrastructure-only allowlist update
+preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
+API contracts. Regional IPv4 and the explicit deny remain in place.
+
+Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
+invocation-only and pending-verification statements describe those checkpoints and are
+superseded by this status for current behavior. Failed-publication discovery/recovery and
+actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
+Demo-user headers are classroom identity selectors, not production authentication.
+
+## Historical implementation and verification checkpoints
+
 Sprint 3 Batch 3, Story **#5**, Tasks **#66**, **#67**, **#70**. Developer B owns
 **#33**, **#34**, **#35**, **#36**, **#38**. Duplicate/recovery follow-up belongs to
 Stories **#6** and **#90**. This document describes local producer implementation,
 not deployed notification behavior or end-to-end AWS verification.
 
-## Current combined integration (December 17, 2026 Pacific)
+## Historical combined local integration (December 17, 2026 Pacific)
 
 PR #91 and Developer B PR #92 are merged into main and incorporated by a normal local
 merge into feat/sprint-3-backend. The producer, actual consumer parser/service, conditional
@@ -99,8 +118,9 @@ Concurrent false readers can both send identical event IDs/contents before eithe
 true. A later invocation normally skips true. Repeated false invocations resend the same
 identity and actual time without another status transition. Standard SQS can also redeliver.
 Developer B's actual consumer now uses deterministic conditional notification persistence
-and partial batch failures. The combined tests verify duplicate handling against mocked
-SDK persistence; live DynamoDB/SQS behavior remains unverified.
+and partial batch failures. Combined tests verify mocked SDK persistence; Batch 5C additionally
+verified one duplicate Unlock invocation and one duplicate SQS delivery without changing
+the original timestamp, publication flag, notification contents or notification createdAt.
 
 | Failure window | Durable capsule state | Consequence |
 |---|---|---|
@@ -117,7 +137,7 @@ consumer's DLQ cannot recover a producer failure that never reached SQS. Stories
 must define bounded operator recovery, replay and unresolved publication handling later;
 no recovery scans, operator, endpoint or redrive procedure is implemented in Batch 3.
 
-## Active local production composition and budget
+## Historical local production composition and budget
 
 The default `ProductionConfiguration.unlockService()` now lazily caches the publishing
 composition and shared bounded SQS client. CAPSULE_TABLE_NAME and UNLOCK_EVENTS_QUEUE_URL
