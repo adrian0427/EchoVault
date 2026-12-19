@@ -408,19 +408,101 @@ unrelated records. A post-cleanup default discovery returned 0 candidates, confi
 - Frontend (unmodified): `npm run test:run` **51 passed (5 files)**, `npm run lint` clean,
   `npm run build` succeeded.
 
+## Batch 4H — live API and browser lifecycle acceptance (user-executed)
+
+Batch 4G was skipped: the user returned to an existing approved network, so no allowlist or
+infrastructure change was needed. On December 18, 2026 PST the user manually performed live API and
+browser verification against deployed `echovault-dev`. The items below are **user-executed live
+observations**, not tests run by this agent; the agent independently reconciled the resulting
+DynamoDB state by strong read (see §F) and preserved sanitized evidence. Public IPs and unrelated
+capsule contents are deliberately excluded.
+
+### Approved-network API observations (user-executed)
+
+Earlier agent-run API attempts from an unapproved network returned HTTP 403 (resource-policy
+denial); those results stand and are not reclassified. From the approved network, six requests
+between `2026-12-19T01:33:17Z` and `2026-12-19T01:35:05Z` succeeded:
+
+| Request                                    | Result                  |
+| ------------------------------------------ | ----------------------- |
+| GET /api/capsules (user1)                  | 200, one capsule        |
+| GET /api/capsules (user2)                  | 200, seven capsules     |
+| GET /api/notifications (user1)             | 200, one notification   |
+| GET /api/notifications (user2)             | 200, four notifications |
+| OPTIONS /api/capsules (POST preflight)     | 200                     |
+| OPTIONS /api/notifications (GET preflight) | 200                     |
+
+Returned capsule IDs did not overlap between identities, and notifications belonged to the
+requested recipient — **HTTP-layer listing isolation** (distinct from, and stronger evidence than,
+the storage-level isolation the agent verified separately). CORS headers observed:
+`Access-Control-Allow-Origin: http://localhost:5173`, `Access-Control-Allow-Headers:
+Content-Type,X-Demo-User`, `Access-Control-Allow-Methods: GET,POST,OPTIONS`. GET responses carried
+`Cache-Control: no-store` with JSON content. These are demo-identity isolation checks, not
+production authentication.
+
+### Browser lifecycle (user-executed) and agent reconciliation
+
+The user created one capsule through the actual frontend (user1→user2, title
+`Sprint4-E2E-Final-Verification`, scheduled unlock `2026-12-19T01:45:00Z`), observed it LOCKED
+pre-unlock with no exposed message, then observed Demo User 2 open it post-unlock and read the exact
+synthetic message, with notification lists switching correctly between identities. This is a
+**natural scheduled lifecycle** (EventBridge unlock), not a synthetic recovery simulation.
+
+The agent reconciled the resulting state by strong read (read-only, before cleanup):
+
+- Capsule `df6fa893-70b6-4208-9acd-41e41c48072e`: `UNLOCKED`, `notificationPublished=true`,
+  unlockDateTime `2026-12-19T01:45:00Z`, unlockedAt `2026-12-19T01:45:17.250455829Z`.
+- Notification `capsule-unlocked:df6fa893-...` for user2: `CAPSULE_UNLOCKED`, sender user1, createdAt
+  `2026-12-19T01:45:27.977710977Z`, generic message `Your time capsule is ready to open.`
+  (the private capsule message was **not** present in the notification).
+- The same notification key was **absent** for user1.
+- The capsule's schedule `echovault-df6fa893-...` returned `ResourceNotFoundException`
+  (auto-deleted after unlock); queues and DLQ were empty.
+
+Observed single-run timings (not performance guarantees): scheduled→actual unlock ≈ 17.25 s;
+actual unlock→notification persistence ≈ 10.73 s; scheduled→notification ≈ 27.98 s.
+
+Not claimed: production-grade authentication; independent pre-unlock detail-API denial for this
+capsule; an explicit refresh-based duplicate check.
+
+### Screenshot evidence
+
+The user reports four preserved screenshots on their Mac (approx. 5:43:05, 5:48:51, 5:50:26 and
+5:50:37 PM PST) showing the LOCKED pre-unlock view, Demo User 2 opening the capsule, and
+per-identity notification lists. These were **not accessible from this workbench** and were not
+directly inspected by the agent; they are not committed (raw evidence is kept out of the repo). The
+observations are recorded as user-reported and corroborated by the agent's independent strong-read
+reconciliation above.
+
+### Historical capsule observation (not modified)
+
+The user2 listing included three older capsules with past unlock timestamps but `PENDING`/`LOCKED`
+status (a read-only status query by the agent showed user2 holding, at one point in time, 2 PENDING
+/ 1 LOCKED / 4 UNLOCKED). Their provenance is not established; they are likely historical
+development fixtures. Recorded as an observation only — **not** a confirmed Sprint 4 regression.
+They were not unlocked, retried, deleted or modified.
+
+### Section C fixture cleanup (agent) — PASSED
+
+After reconciliation and evidence preservation, the agent deleted the Section C capsule and its
+notification using narrowly-scoped conditional deletes guarded on title, sender, recipient, exact
+synthetic message and `UNLOCKED` status; both reconciled to absent by strong read. No pending
+processing or active schedule remained. No unrelated records, queues or schedules were touched.
+
 ## Remaining cleanup and limitations
 
 - **§E defect: FIXED (Batch 4D) and committed (`fa3a7b4`, Batch 4E).** Default discovery runs live
   and detects a positive candidate. The corrected operator JAR is not deployed; redeployment is not
   required for correctness (operator-only change).
-- **Both synthetic fixtures and notifications are cleaned up** (Batch 4E). No synthetic records
-  remain.
-- **DLQ test (#77): NOT EXECUTED** — pending Briggs coordination + authorization; no message sent.
-- **Approved-network API/CORS/browser verification: NOT EXECUTED** — IP-restricted from this
-  workbench; needs an approved network. Not claimed. No browser verification is claimed. Because
-  both recovered fixtures were deleted in cleanup, this verification would require a new synthetic
-  fixture (separately authorized); the prior fixtures cannot be reused for it.
+- **All synthetic fixtures and notifications are cleaned up** (Batch 4B/4E and the Batch 4H/Section C
+  capsule). No agent-created synthetic records remain.
+- **DLQ test (#77): NOT EXECUTED** — pending teammate (Briggs) coordination + explicit authorization;
+  no message sent.
+- **Approved-network API / CORS / browser lifecycle: DONE (user-executed, Batch 4H)** — HTTP 200
+  listing isolation, CORS headers, and a full natural LOCKED→UNLOCKED browser lifecycle, reconciled
+  by agent strong reads. Earlier unapproved-network 403 denials remain accurately recorded.
 - Private evidence (fixture IDs, stored items, command output, logs) is retained under
-  `/tmp/echovault-s4-4bc/` with `umask 077`; it is not committed.
-- No genuine AWS outage occurred; all failure/recovery evidence is from constructed synthetic state
-  or mocked tests.
+  `/tmp/echovault-s4-4bc/` with `umask 077`; it is not committed. User screenshots remain on the
+  user's Mac and are not committed.
+- No genuine AWS outage occurred; all failure/recovery evidence is from constructed synthetic state,
+  mocked tests, or natural scheduled lifecycle.
