@@ -1,5 +1,23 @@
 # EchoVault development deployment runbook
 
+## Sprint 4 deployed — December 19, 2026 UTC (Batch 4B); operator hotfix (Batch 4D/4E)
+
+The Sprint 4 application artifact is deployed to `echovault-dev`. The reviewed change set
+`samcli-deploy1797639347/c7c5b0b4-9852-4735-a369-6c16207676f9` (9 Modify, 0 Add, 0 Remove, all
+Replacement=False) was executed and reached `EXECUTE_COMPLETE`; the stack is `UPDATE_COMPLETE`
+(updated `2026-12-19T00:24:29Z`). All six Lambdas run CodeSha256
+`J+K0TPborPnXtb/ptIqH8tBz58WC25tVQLInb+Cd8iA=` (= base64 SHA-256 of the deployed JAR, 18,450,367
+bytes), replacing the Sprint 3 artifact. Only the top-level SAM Description changed at the template
+level; all stateful resources, IAM scope, API/stage/CIDRs, CORS and throttling were preserved. The
+uploaded S3 artifact was downloaded and hash-verified independently before execution.
+
+A later operator-only recovery discovery hotfix (committed `fa3a7b4`) produced a distinct corrected
+operator JAR (18,450,396 bytes, base64 `cfOO6wKIVIeWUxVWVojhjxGa04x8F6DNqAvSpZDx9VM=`). It is **not**
+deployed and redeployment is **not required**: the change is confined to the operator CLI and no
+Lambda handler references it. See [Sprint 4 live verification](sprint-4-verification.md) for
+preflight, provenance, recovery, cleanup and pending items. Earlier "not deployed" statements below
+are historical.
+
 ## Sprint 4 Batch 1 local recovery — not deployed
 
 [Failure recovery](failure-recovery.md) documents the new bounded, report-only-by-default
@@ -82,14 +100,14 @@ starting commit identifies the application baseline, not a commit containing the
 
 Mandatory inspection of the fully transformed template confirmed:
 
-| Consumer permission | Rejected effective grants | Corrected effective grants |
-|---|---|---|
-| ReceiveMessage, DeleteMessage, GetQueueAttributes | All SQS queues, plus scoped inline Allow | UnlockEventsQueue ARN only |
-| ChangeMessageVisibility | UnlockEventsQueue ARN | Removed; existing handler/mapping requires no custom visibility operation |
-| PutItem | NotificationsTable ARN | Same exact table ARN |
-| CreateLogStream, PutLogEvents | All log resources via managed policies | NotificationLogGroup ARN only |
-| CreateLogGroup | All log resources | Removed; CloudFormation creates the group |
-| Managed policies | BasicExecutionRole and SQSQueueExecutionRole | None |
+| Consumer permission                               | Rejected effective grants                    | Corrected effective grants                                                |
+| ------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------- |
+| ReceiveMessage, DeleteMessage, GetQueueAttributes | All SQS queues, plus scoped inline Allow     | UnlockEventsQueue ARN only                                                |
+| ChangeMessageVisibility                           | UnlockEventsQueue ARN                        | Removed; existing handler/mapping requires no custom visibility operation |
+| PutItem                                           | NotificationsTable ARN                       | Same exact table ARN                                                      |
+| CreateLogStream, PutLogEvents                     | All log resources via managed policies       | NotificationLogGroup ARN only                                             |
+| CreateLogGroup                                    | All log resources                            | Removed; CloudFormation creates the group                                 |
+| Managed policies                                  | BasicExecutionRole and SQSQueueExecutionRole | None                                                                      |
 
 The explicit NotificationFunctionRole keeps the formerly generated logical ID, has no
 custom RoleName and trusts only lambda.amazonaws.com through sts:AssumeRole. Function.Role
@@ -113,33 +131,33 @@ This is the full resource-level describe-change-set result, including the two IA
 dependency reevaluations. All modifications have Replacement=False. A dash indicates
 replacement is not applicable to an addition/removal.
 
-| Logical resource | CloudFormation type | Action | Replacement | Assessment |
-|---|---|---|---|---|
-| CapsuleApiDeploymentc30597cdf8 | AWS::ApiGateway::Deployment | Remove | — | Expected obsolete snapshot; existing physical deployment ric442 |
-| CapsuleApiDeploymentcd05d1dfc0 | AWS::ApiGateway::Deployment | Add | — | Expected new route snapshot |
-| CapsuleApiStage | AWS::ApiGateway::Stage | Modify | False | Activate new API snapshot in dev |
-| CapsuleApi | AWS::ApiGateway::RestApi | Modify | False | Add detail/notification routes; retain API identity/policy |
-| CapsuleDetailFunctionGetCapsuleDetailPermissionStage | AWS::Lambda::Permission | Add | — | New detail route invocation |
-| CapsuleDetailFunctionRole | AWS::IAM::Role | Add | — | Exact-table detail reads |
-| CapsuleDetailFunction | AWS::Lambda::Function | Add | — | Authorized private detail handler |
-| CapsuleDetailLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day detail logs |
-| CreateCapsuleFunctionRole | AWS::IAM::Role | Modify | False | Scheduler role ARN dependency reevaluation; policy unchanged |
-| CreateCapsuleFunction | AWS::Lambda::Function | Modify | False | Combined application artifact |
-| ListCapsulesFunction | AWS::Lambda::Function | Modify | False | Combined application artifact |
-| ListNotificationsFunctionListNotificationsPermissionStage | AWS::Lambda::Permission | Add | — | New notifications route invocation |
-| ListNotificationsFunctionRole | AWS::IAM::Role | Add | — | Exact-table Query |
-| ListNotificationsFunction | AWS::Lambda::Function | Add | — | Recipient notification listing |
-| ListNotificationsLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day listing logs |
-| NotificationFunctionRole | AWS::IAM::Role | Add | — | Corrected explicit queue/table/log-group scope |
-| NotificationFunctionUnlockEvents | AWS::Lambda::EventSourceMapping | Add | — | Existing declared batch-one SQS integration |
-| NotificationFunction | AWS::Lambda::Function | Add | — | Existing declared consumer handler |
-| NotificationLogGroup | AWS::Logs::LogGroup | Add | — | Seven-day consumer logs |
-| NotificationsTable | AWS::DynamoDB::Table | Add | — | Recipient/event-key notification persistence |
-| SchedulerExecutionRole | AWS::IAM::Role | Modify | False | Unlock function ARN dependency reevaluation; policy unchanged |
-| UnlockCapsuleFunctionRole | AWS::IAM::Role | Modify | False | Exact capsule-table access and queue SendMessage |
-| UnlockCapsuleFunction | AWS::Lambda::Function | Modify | False | Combined artifact, queue environment and 30-second timeout |
-| UnlockEventsDeadLetterQueue | AWS::SQS::Queue | Add | — | Encrypted 14-day DLQ |
-| UnlockEventsQueue | AWS::SQS::Queue | Add | — | Encrypted four-day queue, visibility 120s, redrive count 3 |
+| Logical resource                                          | CloudFormation type             | Action | Replacement | Assessment                                                      |
+| --------------------------------------------------------- | ------------------------------- | ------ | ----------- | --------------------------------------------------------------- |
+| CapsuleApiDeploymentc30597cdf8                            | AWS::ApiGateway::Deployment     | Remove | —           | Expected obsolete snapshot; existing physical deployment ric442 |
+| CapsuleApiDeploymentcd05d1dfc0                            | AWS::ApiGateway::Deployment     | Add    | —           | Expected new route snapshot                                     |
+| CapsuleApiStage                                           | AWS::ApiGateway::Stage          | Modify | False       | Activate new API snapshot in dev                                |
+| CapsuleApi                                                | AWS::ApiGateway::RestApi        | Modify | False       | Add detail/notification routes; retain API identity/policy      |
+| CapsuleDetailFunctionGetCapsuleDetailPermissionStage      | AWS::Lambda::Permission         | Add    | —           | New detail route invocation                                     |
+| CapsuleDetailFunctionRole                                 | AWS::IAM::Role                  | Add    | —           | Exact-table detail reads                                        |
+| CapsuleDetailFunction                                     | AWS::Lambda::Function           | Add    | —           | Authorized private detail handler                               |
+| CapsuleDetailLogGroup                                     | AWS::Logs::LogGroup             | Add    | —           | Seven-day detail logs                                           |
+| CreateCapsuleFunctionRole                                 | AWS::IAM::Role                  | Modify | False       | Scheduler role ARN dependency reevaluation; policy unchanged    |
+| CreateCapsuleFunction                                     | AWS::Lambda::Function           | Modify | False       | Combined application artifact                                   |
+| ListCapsulesFunction                                      | AWS::Lambda::Function           | Modify | False       | Combined application artifact                                   |
+| ListNotificationsFunctionListNotificationsPermissionStage | AWS::Lambda::Permission         | Add    | —           | New notifications route invocation                              |
+| ListNotificationsFunctionRole                             | AWS::IAM::Role                  | Add    | —           | Exact-table Query                                               |
+| ListNotificationsFunction                                 | AWS::Lambda::Function           | Add    | —           | Recipient notification listing                                  |
+| ListNotificationsLogGroup                                 | AWS::Logs::LogGroup             | Add    | —           | Seven-day listing logs                                          |
+| NotificationFunctionRole                                  | AWS::IAM::Role                  | Add    | —           | Corrected explicit queue/table/log-group scope                  |
+| NotificationFunctionUnlockEvents                          | AWS::Lambda::EventSourceMapping | Add    | —           | Existing declared batch-one SQS integration                     |
+| NotificationFunction                                      | AWS::Lambda::Function           | Add    | —           | Existing declared consumer handler                              |
+| NotificationLogGroup                                      | AWS::Logs::LogGroup             | Add    | —           | Seven-day consumer logs                                         |
+| NotificationsTable                                        | AWS::DynamoDB::Table            | Add    | —           | Recipient/event-key notification persistence                    |
+| SchedulerExecutionRole                                    | AWS::IAM::Role                  | Modify | False       | Unlock function ARN dependency reevaluation; policy unchanged   |
+| UnlockCapsuleFunctionRole                                 | AWS::IAM::Role                  | Modify | False       | Exact capsule-table access and queue SendMessage                |
+| UnlockCapsuleFunction                                     | AWS::Lambda::Function           | Modify | False       | Combined artifact, queue environment and 30-second timeout      |
+| UnlockEventsDeadLetterQueue                               | AWS::SQS::Queue                 | Add    | —           | Encrypted 14-day DLQ                                            |
+| UnlockEventsQueue                                         | AWS::SQS::Queue                 | Add    | —           | Encrypted four-day queue, visibility 120s, redrive count 3      |
 
 Totals: **16 Add, 8 Modify, 1 Remove**, identical to the rejected proposal's resource matrix.
 Only the obsolete stateless API deployment snapshot is removed. No existing table/GSI,
@@ -366,10 +384,10 @@ issues #10, #13, #30, #31, #41 and parent stories #1 and #3. No issue closure is
 - Lambda account concurrency quota: **10**; neither function has reserved concurrency.
 - Billing, credits, and MFA settings were not independently verified during Batch 5B.
 
-| Function | Deployed name | Handler |
-|---|---|---|
+| Function | Deployed name                                      | Handler                                                 |
+| -------- | -------------------------------------------------- | ------------------------------------------------------- |
 | Creation | `echovault-dev-CreateCapsuleFunction-xTeglBvKG0PL` | `edu.echovault.api.CreateCapsuleHandler::handleRequest` |
-| Listing | `echovault-dev-ListCapsulesFunction-sBfo28SnXJJq` | `edu.echovault.api.ListCapsulesHandler::handleRequest` |
+| Listing  | `echovault-dev-ListCapsulesFunction-sBfo28SnXJJq`  | `edu.echovault.api.ListCapsulesHandler::handleRequest`  |
 
 Both use `CAPSULE_TABLE_NAME=echovault-capsules-dev` and
 `ALLOWED_FRONTEND_ORIGIN=http://localhost:5173`; listing additionally uses
@@ -382,22 +400,22 @@ The prepared `scripts/smoke-test.py` passed during **2026-12-04 05:18:35–05:19
 (December 3 in America/Los_Angeles). It created exactly one synthetic capsule and did
 not retry creation or delete data. Values of the private message were never printed.
 
-| Check | Verified result |
-|---|---|
-| Initial user2 GET | HTTP 200, `[]`; `--expect-empty` was not used |
-| POST user1 → user2 | HTTP 201, UUID v4, `PENDING` |
-| Creation response fields | Exactly `id`, `title`, `recipient`, `unlockDateTime`, `status` |
-| Strongly consistent operator GetItem | All eight String attributes matched: `capsuleId`, `senderId`, `recipientId`, `title`, `message`, `createdAt`, `unlockDateTime`, `status` |
-| Recipient GET | HTTP 200; test capsule appeared on the first post-creation poll |
-| Isolation | Capsule excluded from user1's listing; `?recipient=user2` could not override the user1 header |
-| Metadata fields | Exactly `id`, `title`, `sender`, `unlockDateTime`, `status`; no private message or internal fields |
-| Invalid/past unlock time | HTTP 400, `VALIDATION_ERROR` |
-| Missing/invalid demo identity | HTTP 400, `INVALID_DEMO_USER` |
-| Malformed JSON | HTTP 400, `INVALID_JSON` |
-| Unsupported content type | HTTP 415, `UNSUPPORTED_MEDIA_TYPE` |
-| GET/POST OPTIONS preflights | HTTP 200, correct origin, GET/POST/OPTIONS, Content-Type and X-Demo-User |
-| Application responses | Configured CORS origin and `Cache-Control: no-store`; successful GET/POST had JSON Content-Type |
-| CloudWatch privacy | Three delayed searches found no private-message matches; normal review of 19 creation and 15 listing events found no private-message or run-marker matches |
+| Check                                | Verified result                                                                                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial user2 GET                    | HTTP 200, `[]`; `--expect-empty` was not used                                                                                                              |
+| POST user1 → user2                   | HTTP 201, UUID v4, `PENDING`                                                                                                                               |
+| Creation response fields             | Exactly `id`, `title`, `recipient`, `unlockDateTime`, `status`                                                                                             |
+| Strongly consistent operator GetItem | All eight String attributes matched: `capsuleId`, `senderId`, `recipientId`, `title`, `message`, `createdAt`, `unlockDateTime`, `status`                   |
+| Recipient GET                        | HTTP 200; test capsule appeared on the first post-creation poll                                                                                            |
+| Isolation                            | Capsule excluded from user1's listing; `?recipient=user2` could not override the user1 header                                                              |
+| Metadata fields                      | Exactly `id`, `title`, `sender`, `unlockDateTime`, `status`; no private message or internal fields                                                         |
+| Invalid/past unlock time             | HTTP 400, `VALIDATION_ERROR`                                                                                                                               |
+| Missing/invalid demo identity        | HTTP 400, `INVALID_DEMO_USER`                                                                                                                              |
+| Malformed JSON                       | HTTP 400, `INVALID_JSON`                                                                                                                                   |
+| Unsupported content type             | HTTP 415, `UNSUPPORTED_MEDIA_TYPE`                                                                                                                         |
+| GET/POST OPTIONS preflights          | HTTP 200, correct origin, GET/POST/OPTIONS, Content-Type and X-Demo-User                                                                                   |
+| Application responses                | Configured CORS origin and `Cache-Control: no-store`; successful GET/POST had JSON Content-Type                                                            |
+| CloudWatch privacy                   | Three delayed searches found no private-message matches; normal review of 19 creation and 15 listing events found no private-message or run-marker matches |
 
 GSI propagation remains eventually consistent; first-poll visibility for this record is
 not a latency guarantee. Operator GetItem verifies persisted data using operator credentials;
@@ -495,16 +513,16 @@ No public IP addresses are recorded here, and the source allowlist remains restr
 The owner reported successful manual verification in **Chrome at
 http://localhost:5173**, following the IPv4-only deployment:
 
-| Check | Verified result |
-|---|---|
-| Live GET | Existing DynamoDB capsule metadata displayed in the received-capsules UI |
-| Live POST | Created capsule `1d883ec2-9ff3-4b25-aefd-d990c992bdda` |
-| Title | `test3` |
-| Sender / recipient | `user2` / `user2` |
-| Creation response status | `PENDING` |
-| Recipient listing after creation | Newly created capsule appeared in user2's received-capsules page |
-| Received-list privacy | Private message contents were not displayed |
-| Previous local automated verification | 32 frontend tests passed; lint and production build passed |
+| Check                                 | Verified result                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| Live GET                              | Existing DynamoDB capsule metadata displayed in the received-capsules UI |
+| Live POST                             | Created capsule `1d883ec2-9ff3-4b25-aefd-d990c992bdda`                   |
+| Title                                 | `test3`                                                                  |
+| Sender / recipient                    | `user2` / `user2`                                                        |
+| Creation response status              | `PENDING`                                                                |
+| Recipient listing after creation      | Newly created capsule appeared in user2's received-capsules page         |
+| Received-list privacy                 | Private message contents were not displayed                              |
+| Previous local automated verification | 32 frontend tests passed; lint and production build passed               |
 
 These are owner-reported manual results, not a new automated or live test run during
 this documentation update. The capsule above is retained test data; creating more
