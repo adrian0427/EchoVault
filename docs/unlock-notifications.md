@@ -1,207 +1,201 @@
 # Unlock notification producer contract and integration
 
-## Sprint 4 live recovery verified — December 19, 2026 UTC (Batch 4B)
+## Current implementation and live verification
 
-The Sprint 4 artifact is deployed. Live operator recovery from a constructed durable state
-(`UNLOCKED` / `notificationPublished=false`) published the reconstructed nine-field
-`capsule-unlocked:{capsuleId}` event, the consumer persisted exactly one notification for the
-recipient, and a repeat recovery returned `ALREADY_PUBLISHED` with no duplicate. The producer
-contract and deterministic identity are unchanged. See
-[Sprint 4 live verification](sprint-4-verification.md). The default discovery scan's empty-start-key
-defect was fixed in Batch 4D; live DLQ exhaustion remains pending Briggs coordination.
-Earlier "not deployed / unverified" statements below are historical.
+The notification producer and consumer are integrated into the deployed EchoVault application. When a capsule is successfully unlocked, the producer publishes a version 1 unlock event to Amazon SQS. The consumer validates the event and stores a recipient notification in DynamoDB.
 
-## Sprint 4 Batch 1 local recovery — not deployed
+The producer uses a deterministic event ID, `capsule-unlocked:{capsuleId}`, and tracks publication confirmation using the capsule's `notificationPublished` attribute.
 
-[Failure recovery](failure-recovery.md) documents the new bounded, report-only-by-default
-operator discovery/retry command, UNLOCKED-only recovery entry point, safe diagnostics,
-local verification and the separately approved live recovery/DLQ plan. It reuses existing
-conditional persistence and deterministic events; no application Scan permissions or AWS
-resources were added. Earlier missing-recovery statements below describe historical
-checkpoints. Actual live failed-publication recovery and DLQ replay remain unverified.
+Sprint 4 live verification covered two separate recovery scenarios:
 
-## Verified Sprint 3 status — December 18, 2026 Pacific
+- **Producer recovery (Batch 4E):** A synthetic capsule was placed in the durable state `UNLOCKED` / `notificationPublished=false`. The operator recovery command published the event, the consumer persisted one notification for the recipient, and a repeated recovery returned `ALREADY_PUBLISHED` without creating a duplicate.
+- **Consumer DLQ handling (Batch 4I):** One synthetic malformed event was rejected three times and redriven to the configured dead-letter queue. The exact message was inspected and cleaned up. No capsule or notification side effects occurred.
 
-Sprint 3 application commit `99fd949388ebf1cd8479b4ed411081394eeb7737` was deployed
-and passed Batch 5C: natural scheduled unlocking, SQS publication and consumption,
-recipient-only detail retrieval, both controlled duplicates, and self-addressed creation.
-Briggs independently verified eight browser scenarios in merged PR #94. See the
-[consolidated verification record](sprint-3-verification.md) for provenance, UTC timelines,
-current combined tests and limitations. The owner’s infrastructure-only allowlist update
-preserved existing CIDRs and added one IPv4 /32; it changed neither application code nor
-API contracts. Regional IPv4 and the explicit deny remain in place.
+The tests used constructed synthetic states and events. No genuine AWS service outage or corrected-event replay is claimed. The corrected recovery discovery scan was verified in Batch 4E after the empty-start-key defect was fixed in Batch 4D.
 
-Sections below retain earlier Sprint 2 and local Sprint 3 checkpoints. Their deployment,
-invocation-only and pending-verification statements describe those checkpoints and are
-superseded by this status for current behavior. Failed-publication discovery/recovery and
-actual DLQ exhaustion/replay remain Sprint 4 work; successful duplicates do not prove recovery.
-Demo-user headers are classroom identity selectors, not production authentication.
+See the [Sprint 4 live verification record](sprint-4-verification.md) and [failure recovery documentation](failure-recovery.md) for procedures, evidence, and limitations.
 
-## Historical implementation and verification checkpoints
+## Version 1 event contract
 
-Sprint 3 Batch 3, Story **#5**, Tasks **#66**, **#67**, **#70**. Developer B owns
-**#33**, **#34**, **#35**, **#36**, **#38**. Duplicate/recovery follow-up belongs to
-Stories **#6** and **#90**. This document describes local producer implementation,
-not deployed notification behavior or end-to-end AWS verification.
+The authoritative nine-field JSON payload and validation rules are maintained in [unlock-event-contract.md](unlock-event-contract.md#event-payload). This document describes the producer workflow and failure handling rather than defining a separate payload schema.
 
-## Historical combined local integration (December 17, 2026 Pacific)
+The event contains:
 
-PR #91 and Developer B PR #92 are merged into main and incorporated by a normal local
-merge into feat/sprint-3-backend. The producer, actual consumer parser/service, conditional
-notification storage, notification API and frontend are now present together. See
-[combined verification](sprint-3-integration-verification.md) and the
-[Briggs handoff](sprint-3-briggs-handoff.md).
+- `schemaVersion`: integer `1`
+- `eventId`: deterministic `capsule-unlocked:{capsuleId}` value
+- `eventType`: `CAPSULE_UNLOCKED`
+- `capsuleId`
+- `recipientId`
+- `senderId`
+- `title`
+- `unlockDateTime`
+- `unlockedAt`
 
-Historical December 16 inspection found no published Sprint 3 implementation; that
-limitation was accurate at the Batch 3 checkpoint and is superseded by PR #92. The
-unchanged Batch 3 verification record preserves that historical evidence. Consumer
-validation is now aligned, including self-addressed capsules; actual serializer-to-parser
-and duplicate-persistence tests pass locally. No combined live AWS evidence is claimed.
+The event does not contain the private capsule message. The consumer rejects malformed payloads, missing required fields, unexpected fields, and invalid values.
 
-## Exact version 1 contract
+The consumer uses `eventId` as the notification ID. Conditional DynamoDB persistence makes repeated delivery of the same event idempotent. A duplicate does not create another notification or replace the original creation timestamp.
 
-The authoritative nine-field JSON and validation rules are maintained in
-[unlock-event-contract.md](unlock-event-contract.md#event-payload). This document describes
-producer workflow and failure handling rather than defining a competing payload schema.
+Self-addressed capsules are supported.
 
-`UnlockNotificationEvent` is immutable, validates construction and redacts toString.
-`from(StoredUnlockCapsule)` uses the strongly read/conditionally confirmed authoritative
-snapshot; it never retrieves message. The exact persisted actual unlock time is reused
-for publication retries. The Scheduler input remains the separate two-field event
-`{"schemaVersion":1,"capsuleId":"550e8400-e29b-41d4-a716-446655440000"}`.
-No notification fields are added to that invocation contract. A breaking event change
-requires explicit producer/consumer agreement and version handling, not silent renaming.
+The Scheduler invocation remains a separate two-field event:
+
+```json
+{
+  "schemaVersion": 1,
+  "capsuleId": "550e8400-e29b-41d4-a716-446655440000"
+}
+```
+
+Changes to the notification event require explicit producer/consumer agreement and version handling.
 
 ## Producer workflow and SQS semantics
 
-The three-argument `UnlockService(repository, clock, publisher)` enables the complete
-producer path. Initial strong reads and all reconciliation reads retain the nine-attribute,
-message-free Batch 2 projection. The service validates eligibility and conditionally
-unlocks first. A successful atomic UpdateItem response confirms the persisted UNLOCKED
-snapshot and canonical nine-fractional-digit unlockedAt; a bounded strong reconciliation
-may also confirm a compatible unlock without attribution to this invocation. An already
-UNLOCKED snapshot uses its original stored actual time. No send occurs for missing,
-PENDING, early, invalid or unconfirmed unlocks.
+The production unlock service performs the following steps:
 
-If publication is true, return without a send or write. Otherwise construct the agreed
-event, call `UnlockEventPublisher`, and only after queue acceptance conditionally confirm
-publication. The SQS adapter sends exactly the event JSON as MessageBody to the configured
-standard queue URL. No FIFO group/deduplication fields, message attributes or custom
-retry loop are used. A nonblank SendMessage message ID is required as an acceptance
-receipt; it is not the deterministic domain event ID or proof of consumer processing.
+1. Strongly reads the capsule using a message-free projection.
+2. Validates that the capsule is eligible to unlock.
+3. Conditionally changes its status to `UNLOCKED` and records the actual `unlockedAt` time with `notificationPublished=false`.
+4. Constructs the agreed nine-field event from the confirmed capsule state.
+5. Publishes the event to the configured standard SQS queue.
+6. After SQS accepts the message, conditionally marks `notificationPublished=true`.
 
-The SQS module uses the existing AWS SDK BOM **2.33.9**. The prepared SQS builder uses
-the existing 3-second call / 1-second attempt / 2-total-attempt settings. A definitive
-nonretryable single-attempt 4xx rejection (excluding 408/429) is DEPENDENCY_FAILURE.
-Transport/timeouts, retryable/server failures, absent attempt metadata, missing acceptance
-receipt, or a final rejection after multiple SDK attempts are OUTCOME_UNKNOWN. Earlier
-attempt acceptance cannot be ruled out. Invalid event data is INVALID_EVENT. These fixed
-publication exceptions retain no raw SDK messages or causes. Logs never include bodies;
-handler failure logs contain validated capsule ID, publication stage/category and optional
-safe Lambda request ID. SQS acceptance is not exactly-once publication or delivery.
+The producer does not send an event for a missing, pending, early, invalid, or unconfirmed unlock.
 
-## Conditional confirmation and bounded reconciliation
+An already unlocked capsule retains its original actual unlock time. A repeated publication attempt uses the same deterministic event identity and original timestamp.
 
-`confirmNotificationPublished(snapshot)` changes exactly one attribute:
+The SQS adapter sends the event JSON as the message body to the configured queue URL. It does not use FIFO group or deduplication fields, message attributes, or a custom retry loop.
+
+A nonblank SQS message ID is required as an acceptance receipt. That receipt confirms queue acceptance, not consumer processing or recipient delivery.
+
+The SQS module uses the existing AWS SDK BOM version `2.33.9`. The configured client uses bounded call and attempt timeouts. Publication errors are categorized as follows:
+
+- `DEPENDENCY_FAILURE`: a definitive nonretryable single-attempt rejection, excluding HTTP 408 and 429.
+- `OUTCOME_UNKNOWN`: a timeout, transport or retryable/server failure, missing acceptance receipt, or final rejection after multiple SDK attempts.
+- `INVALID_EVENT`: invalid event data.
+
+An unknown outcome means an earlier attempt may have been accepted. Fixed publication exceptions do not retain raw SDK messages or causes. Logs do not include event bodies or private capsule messages.
+
+## Conditional confirmation and reconciliation
+
+After SQS accepts an event, the producer conditionally changes only the `notificationPublished` attribute:
 
 ```text
 SET #published = :true
 ```
 
-`:true`/`:false` are DynamoDB Boolean values. The exact condition is:
+The update requires the capsule to exist and match the confirmed snapshot, including its status, actual unlock time, publication flag, creation time, scheduled unlock time, sender, recipient, and title.
 
-```text
-attribute_exists(#id) AND #status = :unlocked AND #actual = :actual
-AND #published = :false AND #created = :created AND #scheduled = :scheduled
-AND #sender = :sender AND #recipient = :recipient AND #title = :title
-```
+This prevents an outdated or incompatible snapshot from marking publication as confirmed. Existing `true` values are never overwritten.
 
-Aliases map to capsuleId, status, unlockedAt, notificationPublished, createdAt,
-unlockDateTime, senderId, recipientId and title. Values come from the validated snapshot,
-using raw original strings for equality, including unlockedAt. No status, actual/scheduled
-time, content or immutable metadata is changed. Existing true is never overwritten.
+If the confirmation update fails or its outcome is ambiguous, the producer performs at most one strongly consistent reconciliation read. It does not send another event or attempt a second confirmation update during that invocation.
 
-Any conditional/ambiguous confirmation failure permits at most one strong read, no second
-confirmation update or send in that attempt. A valid compatible UNLOCKED snapshot with
-matching immutable metadata/actual time and true confirms publication. Missing or
-incompatible state fails CONFIRMATION_CONFLICT; still false after a conditional conflict
-also fails CONFIRMATION_CONFLICT. Still false after an ambiguous update, dependency read
-failure or invalid reconciliation data fails CONFIRMATION_UNKNOWN. Unresolved confirmation
-is never reported as confirmed. Fixed exceptions surface processing failure to Lambda.
+A compatible `UNLOCKED` snapshot with `notificationPublished=true` confirms publication. Missing or incompatible state produces a confirmation conflict. An unresolved false value after an ambiguous update or failed reconciliation produces an unknown confirmation result.
+
+Unresolved publication is never reported as confirmed.
 
 ## Duplicate publication and recovery boundaries
 
-False is durable **publication unconfirmed**, not proof that no message exists. True
-means at least one send was accepted and publication marking was confirmed, not notification
-persistence, consumer success, frontend visibility or recipient delivery. It is not a lock.
-Concurrent false readers can both send identical event IDs/contents before either marks
-true. A later invocation normally skips true. Repeated false invocations resend the same
-identity and actual time without another status transition. Standard SQS can also redeliver.
-Developer B's actual consumer now uses deterministic conditional notification persistence
-and partial batch failures. Combined tests verify mocked SDK persistence; Batch 5C additionally
-verified one duplicate Unlock invocation and one duplicate SQS delivery without changing
-the original timestamp, publication flag, notification contents or notification createdAt.
+The `notificationPublished` flag has a specific meaning:
 
-| Failure window                          | Durable capsule state                                  | Consequence                                                                  |
-| --------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| Before confirmed unlock                 | Original state; no event                               | No notification send                                                         |
-| Unlock confirmed, before send           | UNLOCKED, original actual time, false                  | A later explicit invocation can retry                                        |
-| Send rejected/unknown                   | UNLOCKED and unchanged publication state               | Fail processing; acceptance may be uncertain; concurrent true is never reset |
-| Send accepted, confirmation fails/crash | UNLOCKED; flag may remain false or be ambiguously true | Reconcile once; a later retry can duplicate the same event ID                |
-| Publication confirmed true              | UNLOCKED, original actual time, true                   | Consumer persistence/delivery still unconfirmed by producer                  |
+- `false` means publication is unconfirmed. It does not prove that no message exists.
+- `true` means at least one SQS send was accepted and publication marking was confirmed. It does not prove consumer processing, notification persistence, frontend visibility, or recipient delivery.
 
-No error reverts UNLOCKED to LOCKED/PENDING. The original metadata plus actual time and
-false flag retain the information needed for a later same-identity retry. There is no
-atomic DynamoDB/SQS transaction, outbox, producer lease or exactly-once guarantee. The
-consumer's DLQ cannot recover a producer failure that never reached SQS. Stories #6/#90
-must define bounded operator recovery, replay and unresolved publication handling later;
-no recovery scans, operator, endpoint or redrive procedure is implemented in Batch 3.
+The flag is not a distributed lock. Two concurrent invocations that both read `false` may publish the same deterministic event before either marks the capsule as published.
 
-## Historical local production composition and budget
+Standard SQS can redeliver messages. The consumer's conditional notification persistence handles duplicate delivery using the deterministic notification ID.
 
-The default `ProductionConfiguration.unlockService()` now lazily caches the publishing
-composition and shared bounded SQS client. CAPSULE_TABLE_NAME and UNLOCK_EVENTS_QUEUE_URL
-are required before any SDK client initialization; missing publishing configuration does
-not fall back to state-only unlocking. The two-argument service/factory remains available
-for explicit Batch 2 regression tests, not the default production target.
+The producer and consumer do not provide exactly-once publication or delivery. There is no atomic DynamoDB/SQS transaction, transactional outbox, or producer lease.
 
-UnlockEventsQueue supplies its URL through Ref and its ARN through GetAtt for the sole
-producer SQS action sqs:SendMessage. Existing exact CapsuleTable GetItem/UpdateItem and
-basic logging remain. No competing queue/DLQ/consumer/table/API is created. Producer timeout
-is 30 seconds: GetItem + unlock update + optional reconciliation + SendMessage + confirmation
-update + optional reconciliation = six calls at 3 seconds, leaving 12 seconds headroom.
-Call/attempt/total-attempt bounds remain 3 seconds / 1 second / 2. This nominal budget
-requires later cold-start/provider/latency verification; it is not a hard runtime guarantee.
+A publication failure does not revert an unlocked capsule to `LOCKED` or `PENDING`. The durable state retains the original unlock time and publication flag so an operator can identify and recover an unconfirmed publication.
 
-NotificationConfiguration now shares those bounded DynamoDB settings. NotificationFunction
-keeps 20 seconds but processes one record instead of ten, bounding sequential storage to
-one 3-second call per invocation plus parsing/runtime overhead. Queue visibility remains
-120 seconds (six times consumer timeout), redrive count 3, standard retention 4 days,
-DLQ retention 14 days and managed encryption unchanged. ReportBatchItemFailures remains
-enabled. Account concurrency is not reserved or increased; a live quota/backlog review
-remains required before deployment. Throughput is intentionally conservative for the demo.
+The SQS dead-letter queue handles consumer messages that reach the queue and exhaust their receive attempts. It cannot recover a producer failure that never reached SQS.
 
-Async producer retries remain 0 / maximum event age 300. Scheduler delivery retries are
-separate. A producer failure may leave UNLOCKED/false after schedule deletion; no automatic
-replay is promised. Stories #6/#90 still own durable recovery/operator behavior. All API
-Regional IPv4 restrictions, explicit deny/CIDRs, CORS, throttling, routes, table/GSI,
-Scheduler role/group/target and seven-day logs remain intact. No deployment occurred.
+## Recovery and operational handling
 
-## Teammate / deployment checklist
+The Sprint 4 recovery tooling provides bounded operator discovery and retry behavior. Discovery is report-only by default. Recovery targets eligible `UNLOCKED` capsules with unconfirmed publication and reuses the existing conditional persistence and deterministic event identity.
 
-- [x] Incorporate both histories; inspect actual consumer, API, frontend and queue resources.
-- [x] Align exact nine-field validation, self-addressed events and deterministic event identity.
-- [x] Test actual producer serialization through the consumer and conditional repository, including duplicates and original timestamps.
-- [x] Activate lazy publishing composition with actual queue references and exact SendMessage IAM.
-- [x] Bound consumer SDK calls and reduce its sequential batch budget; retain partial failure reporting.
-- [x] Restore frontend draft privacy, status compatibility and removed regression coverage without dropping B's tests.
-- [ ] Review final integrated source, artifact and transformed non-executing deployment change set with existing parameters and resource identities.
-- [ ] After separate authorization, verify live scheduling → unlock → queue acceptance → notification persistence → recipient UI; observe latency, errors, duplicate behavior and schedule deletion.
-- [ ] Record account quota/headroom and browser/network behavior. No live verification is implied by offline tests.
-- [ ] Define dedicated recovery/replay under #6/#90 without claiming exactly-once SQS publication.
+The default discovery scan's empty-start-key defect was fixed in Batch 4D. Batch 4E verified positive discovery, successful recovery, and repeat idempotency.
 
-The existing seven-field detail response and private-message authorization are unchanged.
-Publication failures do not conceal a successfully unlocked capsule from its authorized
-recipient. Listings remain metadata-only. Historical Sprint 2 invocation-only evidence
-and local Batch 1/2 verification records remain checkpoint records, not current live
-notification evidence. See [Batch 3 local verification](sprint-3-batch-3-verification.md).
+The live producer recovery test used a constructed durable state rather than a genuine AWS service outage. It demonstrated that an eligible unconfirmed publication could be recovered and that a repeated recovery did not create another notification.
+
+The Batch 4I DLQ test separately verified consumer validation failure, retry behavior, redrive after three source-queue attempts, inspection of the synthetic message, and cleanup.
+
+No corrected-event replay was performed. The DLQ test did not demonstrate producer-side recovery, and producer recovery did not demonstrate recovery from a genuine AWS outage.
+
+See [failure-recovery.md](failure-recovery.md) for operator commands, safeguards, and verification details.
+
+## AWS resources and permissions
+
+The notification workflow uses the existing EchoVault infrastructure:
+
+- `UnlockCapsuleFunction` publishes unlock events.
+- `UnlockEventsQueue` receives events from the producer.
+- `UnlockEventsDeadLetterQueue` receives messages that exhaust consumer retries.
+- `NotificationFunction` consumes messages from the source queue.
+- `NotificationsTable` stores recipient notifications.
+
+The producer receives the queue URL through `UNLOCK_EVENTS_QUEUE_URL` and has narrowly scoped `sqs:SendMessage` permission for the configured queue.
+
+The consumer uses an SQS event source mapping with batch size one and `ReportBatchItemFailures`. Its permissions are scoped to the queue, notification table, and required logging resources.
+
+The source queue has a 120-second visibility timeout, four-day message retention, and redrive after three receives. The DLQ has 14-day retention. Both queues use managed encryption.
+
+The producer's asynchronous invocation configuration allows zero automatic retries and a maximum event age of 300 seconds. Scheduler delivery retries are separate from producer invocation retries.
+
+No application-wide DynamoDB Scan permission or public recovery endpoint was added for operator recovery.
+
+## Notification privacy and recipient access
+
+Notification records contain capsule metadata and a fixed notification message:
+
+`Your time capsule is ready to open.`
+
+They do not contain the private capsule message.
+
+The notification API returns notifications for the selected recipient. Capsule listings also expose metadata only. Private capsule contents are retrieved through the recipient-authorized capsule detail endpoint after unlocking.
+
+The `X-Demo-User` header selects one of the classroom demo accounts. It is not production authentication. The application is intended for the project demonstration and uses synthetic content.
+
+## Historical implementation and verification checkpoints
+
+The following records describe earlier development stages. They are retained for implementation history and should not be interpreted as the current deployment status.
+
+### Sprint 3 implementation
+
+Sprint 3 combined the producer, consumer parser and service, conditional notification storage, notification API, and frontend integration.
+
+PR #91 and Developer B's PR #92 were merged into the project. The combined implementation is documented in [sprint-3-integration-verification.md](sprint-3-integration-verification.md) and the [Briggs handoff](sprint-3-briggs-handoff.md).
+
+Sprint 3 Batch 5C verified natural scheduled unlocking, SQS publication and consumption, recipient-only detail retrieval, controlled duplicate unlock and SQS delivery, and self-addressed creation. Briggs also independently verified eight browser scenarios in merged PR #94.
+
+See the [Sprint 3 verification record](sprint-3-verification.md) for evidence and limitations.
+
+### Earlier local implementation checkpoints
+
+Earlier Sprint 2 and Sprint 3 checkpoints documented local producer implementation, mocked dependency failures, consumer integration, and local testing before the complete workflow was deployed.
+
+Statements in those historical checkpoints that recovery tooling, DLQ verification, or live notification behavior were pending describe the state at that time. They have been superseded by the Sprint 4 implementation and verification described above.
+
+### Historical local production composition and timeout budget
+
+The production unlock service uses a lazily initialized publishing composition and a shared bounded SQS client. `CAPSULE_TABLE_NAME` and `UNLOCK_EVENTS_QUEUE_URL` are required before SDK client initialization. Missing publishing configuration does not silently fall back to state-only unlocking.
+
+The producer timeout is 30 seconds. The intended sequence of storage, publication, confirmation, and optional reconciliation calls is bounded to leave execution time for runtime overhead. These configured budgets are not a hard guarantee of runtime latency.
+
+The consumer processes one SQS record per invocation to keep sequential storage work bounded. Its event source mapping retains partial batch failure reporting.
+
+### Historical implementation checklist
+
+The following items record the original integration work:
+
+- [x] Align the producer and consumer to the exact nine-field event contract.
+- [x] Support self-addressed events and deterministic event identity.
+- [x] Test producer serialization through the consumer and conditional notification storage.
+- [x] Configure the production publishing composition and narrowly scoped SQS permission.
+- [x] Bound consumer SDK calls and use partial batch failure reporting.
+- [x] Integrate frontend notification listing and recipient access.
+- [x] Verify natural scheduled unlocking and notification delivery.
+- [x] Verify producer recovery from a constructed unconfirmed-publication state.
+- [x] Verify consumer retry exhaustion and DLQ inspection using a synthetic malformed event.
+
+The historical Batch 3 implementation and verification records remain available for detailed development history. They are not substitutes for the current Sprint 4 live verification record.
