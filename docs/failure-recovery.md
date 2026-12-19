@@ -18,10 +18,12 @@ already fixed in the recipient listing query. The fix applies the same first-pag
 to the recovery discovery loop, with presence- and serialization-level regression tests. Batch 4E
 then showed positive default-scan detection of a fresh UNLOCKED/false fixture, targeted recovery
 to `PUBLICATION_CONFIRMED`, `ALREADY_PUBLISHED` idempotency, and cleaned up both synthetic fixtures.
-Full evidence: [Sprint 4 live verification](sprint-4-verification.md). Live DLQ exhaustion remains
-NOT EXECUTED (pending coordination). The Batch 1 design, mocked-test coverage and plans below are
-retained. The deployed Lambda artifact is unchanged; the corrected operator JAR is not deployed and
-is not required to be (operator-only change).
+Full evidence: [Sprint 4 live verification](sprint-4-verification.md). Batch 4I then verified live
+DLQ retry-exhaustion: one synthetic malformed event was rejected three times by the consumer and
+redriven to the DLQ under `maxReceiveCount=3`, inspected, and cleaned up, with no notification or
+capsule side effects (a controlled synthetic rejection, not an AWS outage). The Batch 1 design,
+mocked-test coverage and plans below are retained. The deployed Lambda artifact is unchanged; the
+corrected operator JAR is not deployed and is not required to be (operator-only change).
 
 ## Sprint 4 Batch 1: notification failure recovery (design and local tests)
 

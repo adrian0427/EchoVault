@@ -196,18 +196,18 @@ tagged invalid event, observe redrive to the DLQ with bounded polling (~up to 10
 
 Recommendations only; no issue was closed.
 
-| Issue                                   | Live evidence this batch                                                                                                                                                              | Assessment                                   |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| #6 Duplicate prevention                 | Repeat recovery produced no duplicate notification; conditional PutItem dedupe holds live                                                                                             | Satisfied (with Sprint 3 duplicate evidence) |
-| #72 Idempotent processing               | `ALREADY_PUBLISHED` on repeat; single record, unchanged `createdAt`                                                                                                                   | Satisfied                                    |
-| #73 Missing-publication detection/retry | Default-scan discovery fixed (Batch 4D) and committed; Batch 4E showed positive default-scan detection, targeted recovery to PUBLICATION_CONFIRMED, and ALREADY_PUBLISHED idempotency | **Satisfied** (detection + retry)            |
-| #74 Structured logging                  | Sanitized recovery JSON output; consumer clean; no private content in logs                                                                                                            | Satisfied for observed paths                 |
-| #75 Duplicate tests                     | Reuses existing automated suites; live repeat complements them                                                                                                                        | Satisfied                                    |
-| #76 Mocked DynamoDB/SQS failures        | Unchanged; existing suites                                                                                                                                                            | Satisfied                                    |
-| #77 DLQ exhaustion/recovery             | Infra verified live; retry-to-DLQ not exercised (§H pending)                                                                                                                          | **Not yet satisfied**                        |
-| #78 Recovery documentation              | This record + runbook/failure-recovery updates                                                                                                                                        | Mostly complete; DLQ live evidence pending   |
-| #79–#85 CI                              | Unchanged; hosted-verified in `ci-verification.md`                                                                                                                                    | Ready for reviewed closure                   |
-| #90 Failure recovery (story)            | Live recovery from a constructed durable state works end to end; DLQ live + discovery defect outstanding                                                                              | **Partial; do not mark complete**            |
+| Issue                                   | Live evidence this batch                                                                                                                                                              | Assessment                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| #6 Duplicate prevention                 | Repeat recovery produced no duplicate notification; conditional PutItem dedupe holds live                                                                                             | Satisfied (with Sprint 3 duplicate evidence)             |
+| #72 Idempotent processing               | `ALREADY_PUBLISHED` on repeat; single record, unchanged `createdAt`                                                                                                                   | Satisfied                                                |
+| #73 Missing-publication detection/retry | Default-scan discovery fixed (Batch 4D) and committed; Batch 4E showed positive default-scan detection, targeted recovery to PUBLICATION_CONFIRMED, and ALREADY_PUBLISHED idempotency | **Satisfied** (detection + retry)                        |
+| #74 Structured logging                  | Sanitized recovery JSON output; consumer clean; no private content in logs                                                                                                            | Satisfied for observed paths                             |
+| #75 Duplicate tests                     | Reuses existing automated suites; live repeat complements them                                                                                                                        | Satisfied                                                |
+| #76 Mocked DynamoDB/SQS failures        | Unchanged; existing suites                                                                                                                                                            | Satisfied                                                |
+| #77 DLQ exhaustion/recovery             | Live (Batch 4I): one synthetic malformed event rejected 3× then redriven to the DLQ; DLQ message inspected and cleaned up; no notification/capsule side effects                       | **Satisfied** (inspection scope)                         |
+| #78 Recovery documentation              | This record + runbook/failure-recovery updates                                                                                                                                        | Mostly complete; DLQ live evidence pending               |
+| #79–#85 CI                              | Unchanged; hosted-verified in `ci-verification.md`                                                                                                                                    | Ready for reviewed closure                               |
+| #90 Failure recovery (story)            | Live recovery from a constructed durable state end to end (4B/4E); discovery fixed (4D); live DLQ retry-exhaustion + inspection (4I)                                                  | **Substantially satisfied** — recommend reviewed closure |
 
 ## Batch 4D — recovery discovery hotfix and regression verification
 
@@ -311,8 +311,10 @@ deferred to a possible Batch 4E and was not created in this batch.
   fixture as ELIGIBLE, targeted recovery to `PUBLICATION_CONFIRMED` with one persisted notification,
   and `ALREADY_PUBLISHED` idempotency. Assessment: **satisfied** for detection and retry.
 - **#90 (failure recovery):** end-to-end recovery from a constructed durable state (including
-  positive discovery) is verified; live DLQ exhaustion (#77) remains NOT EXECUTED. Assessment:
-  **still partial — do not mark complete** until #77 has live evidence.
+  positive discovery) is verified; live DLQ retry-exhaustion and inspection (#77) are now verified
+  in Batch 4I. Assessment: **substantially satisfied** — recommend reviewed closure. Remaining
+  untested: producer-side recovery of a genuinely failed live publication (vs the constructed
+  fixture), and corrected-event DLQ replay (out of scope; inspection was sufficient for #77).
 
 ## Batch 4E — positive discovery, recovery, cleanup and release prep
 
@@ -489,15 +491,73 @@ notification using narrowly-scoped conditional deletes guarded on title, sender,
 synthetic message and `UNLOCKED` status; both reconciled to absent by strong read. No pending
 processing or active schedule remained. No unrelated records, queues or schedules were touched.
 
+## Batch 4I — live DLQ retry-exhaustion (#77) — PASSED
+
+### Coordination
+
+Briggs confirmed he had not run independent AWS integration tests and that Sprint 4 AWS verification
+could proceed without overlap; he is documenting verified results in issue #58 and will open his
+own documentation PR later. The user authorized a controlled single-message DLQ test.
+
+### Preflight and baseline
+
+Account `626537716888`, stack `UPDATE_COMPLETE` (unchanged), all six Lambda hashes `J+K0TP...`.
+Source queue visibility 120 s, redrive to the intended DLQ with `maxReceiveCount=3`; DLQ retention
+14 days; mapping Enabled, batch size 1, `ReportBatchItemFailures`; consumer IAM and the 4+4 CIDR
+allowlist unchanged. Four bounded observations (10 s apart) showed both queues at 0 visible / 0
+in-flight / 0 delayed — a quiet baseline with no apparent active workload.
+
+### Synthetic malformed event (sanitized)
+
+One event was sent: a JSON object with only `schemaVersion` and a unique synthetic
+`verificationMarker` (a `dlq-probe-<uuid>` correlation marker). The deployed strict parser
+(`NotificationEventParser`, `FAIL_ON_UNKNOWN_PROPERTIES` + missing required fields) rejects it; this
+was confirmed locally against the real parser before sending. The event has no `capsuleId`, so it
+cannot match any capsule or produce a valid notification, and it contains no real user content. The
+marker UUID was strong-read absent as a capsule and as a `capsule-unlocked:<uuid>` notification for
+both recipients before sending.
+
+### Execution and observed retry/redrive
+
+Sent exactly one message (send `2026-12-19T02:03:16.817Z`). Consumer logs show **exactly three**
+rejections of that SQS MessageId, each `category: INVALID_EVENT`, `outcome: RETRY_PENDING`, with
+distinct Lambda request IDs, at `02:03:20Z`, `02:05:20Z`, `02:07:17Z` (≈120 s apart — the
+visibility-timeout retry cadence); three consumer invocations total. No `capsuleId`/`eventId`
+appeared in the diagnostics (the event never parsed), so the sanitized failure log carried only the
+SQS MessageId. After the third attempt the message was redriven to the DLQ, observed there at
+≈`02:09:23Z` (≈6.1 min after send), while the source queue returned to 0/0. Three source-queue
+processing attempts followed by redrive are consistent with `maxReceiveCount=3`; the retry count is
+backed by the three log entries and three request IDs, not inferred from approximate depths.
+
+### DLQ inspection, integrity and cleanup
+
+A single bounded DLQ receive confirmed the message was our exact synthetic event: MessageId
+`7e268556-...`, body matching the synthetic marker and the exact malformed shape. Its DLQ-side
+`ApproximateReceiveCount` was 4 (distinct from the three source-queue processing attempts; it
+includes this inspection read). No notification was persisted for the marker UUID (both recipients
+absent) and no capsule was created — storage integrity preserved. The verified synthetic message was
+deleted with its current receipt handle (handle kept private, not committed); no other message was
+received, deleted, or redriven, and neither queue was purged. Three post-cleanup observations showed
+both queues back to 0/0.
+
+This exercised actual consumer validation failure, the configured `ReportBatchItemFailures` retry
+path, `maxReceiveCount=3` redrive, and DLQ inspectability. It is a controlled synthetic
+rejection — **not** a genuine AWS service outage, and not a producer-side recovery test (the DLQ
+cannot recover an event that was never a valid publication). No malformed message was resent, and no
+corrected-event replay was performed or claimed.
+
 ## Remaining cleanup and limitations
 
 - **§E defect: FIXED (Batch 4D) and committed (`fa3a7b4`, Batch 4E).** Default discovery runs live
   and detects a positive candidate. The corrected operator JAR is not deployed; redeployment is not
   required for correctness (operator-only change).
-- **All synthetic fixtures and notifications are cleaned up** (Batch 4B/4E and the Batch 4H/Section C
-  capsule). No agent-created synthetic records remain.
-- **DLQ test (#77): NOT EXECUTED** — pending teammate (Briggs) coordination + explicit authorization;
-  no message sent.
+- **All synthetic records are cleaned up** (Batch 4B/4E fixtures, the Batch 4H/Section C capsule,
+  and the Batch 4I DLQ test message). No agent-created synthetic records remain; both queues are at
+  the quiet baseline.
+- **DLQ test (#77): DONE (Batch 4I)** — one synthetic malformed event rejected three times and
+  redriven to the DLQ, inspected, and cleaned up, with no notification/capsule side effects.
+  Remaining out-of-scope: corrected-event replay and producer-side recovery of a genuinely failed
+  live publication.
 - **Approved-network API / CORS / browser lifecycle: DONE (user-executed, Batch 4H)** — HTTP 200
   listing isolation, CORS headers, and a full natural LOCKED→UNLOCKED browser lifecycle, reconciled
   by agent strong reads. Earlier unapproved-network 403 denials remain accurately recorded.
