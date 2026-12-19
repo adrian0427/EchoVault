@@ -1,5 +1,16 @@
 # Unlock notification producer contract and integration
 
+## Sprint 4 live recovery verified — December 19, 2026 UTC (Batch 4B)
+
+The Sprint 4 artifact is deployed. Live operator recovery from a constructed durable state
+(`UNLOCKED` / `notificationPublished=false`) published the reconstructed nine-field
+`capsule-unlocked:{capsuleId}` event, the consumer persisted exactly one notification for the
+recipient, and a repeat recovery returned `ALREADY_PUBLISHED` with no duplicate. The producer
+contract and deterministic identity are unchanged. See
+[Sprint 4 live verification](sprint-4-verification.md). The default discovery scan's empty-start-key
+defect was fixed in Batch 4D; live DLQ exhaustion remains pending Briggs coordination.
+Earlier "not deployed / unverified" statements below are historical.
+
 ## Sprint 4 Batch 1 local recovery — not deployed
 
 [Failure recovery](failure-recovery.md) documents the new bounded, report-only-by-default
@@ -131,13 +142,13 @@ and partial batch failures. Combined tests verify mocked SDK persistence; Batch 
 verified one duplicate Unlock invocation and one duplicate SQS delivery without changing
 the original timestamp, publication flag, notification contents or notification createdAt.
 
-| Failure window | Durable capsule state | Consequence |
-|---|---|---|
-| Before confirmed unlock | Original state; no event | No notification send |
-| Unlock confirmed, before send | UNLOCKED, original actual time, false | A later explicit invocation can retry |
-| Send rejected/unknown | UNLOCKED and unchanged publication state | Fail processing; acceptance may be uncertain; concurrent true is never reset |
-| Send accepted, confirmation fails/crash | UNLOCKED; flag may remain false or be ambiguously true | Reconcile once; a later retry can duplicate the same event ID |
-| Publication confirmed true | UNLOCKED, original actual time, true | Consumer persistence/delivery still unconfirmed by producer |
+| Failure window                          | Durable capsule state                                  | Consequence                                                                  |
+| --------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Before confirmed unlock                 | Original state; no event                               | No notification send                                                         |
+| Unlock confirmed, before send           | UNLOCKED, original actual time, false                  | A later explicit invocation can retry                                        |
+| Send rejected/unknown                   | UNLOCKED and unchanged publication state               | Fail processing; acceptance may be uncertain; concurrent true is never reset |
+| Send accepted, confirmation fails/crash | UNLOCKED; flag may remain false or be ambiguously true | Reconcile once; a later retry can duplicate the same event ID                |
+| Publication confirmed true              | UNLOCKED, original actual time, true                   | Consumer persistence/delivery still unconfirmed by producer                  |
 
 No error reverts UNLOCKED to LOCKED/PENDING. The original metadata plus actual time and
 false flag retain the information needed for a later same-identity retry. There is no

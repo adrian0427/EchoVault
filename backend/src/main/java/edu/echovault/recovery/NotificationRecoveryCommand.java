@@ -125,12 +125,14 @@ public final class NotificationRecoveryCommand {
             if (options.capsuleId() != null) ids.add(options.capsuleId());
             else do {
                 // Limit counts evaluated items, not matching results. Projection never includes a message.
-                var page = dynamo.scan(ScanRequest.builder().tableName(options.table()).consistentRead(true)
+                var request = ScanRequest.builder().tableName(options.table()).consistentRead(true)
                         .projectionExpression("#id").filterExpression("#status = :unlocked AND #published = :false")
                         .expressionAttributeNames(Map.of("#id", "capsuleId", "#status", "status", "#published", "notificationPublished"))
                         .expressionAttributeValues(Map.of(":unlocked", AttributeValue.fromS("UNLOCKED"), ":false", AttributeValue.fromBool(false)))
-                        .limit(Math.min(options.pageSize(), options.maxCandidates() - inspected))
-                        .exclusiveStartKey(cursor).build());
+                        .limit(Math.min(options.pageSize(), options.maxCandidates() - inspected));
+                // An explicit empty map serializes as {}, which DynamoDB rejects. Omit the key on the first page.
+                if (!cursor.isEmpty()) request.exclusiveStartKey(cursor);
+                var page = dynamo.scan(request.build());
                 pages++;
                 for (var item : page.items()) {
                     inspected++;

@@ -1,4 +1,31 @@
-# Sprint 4 Batch 1: notification failure recovery
+# Sprint 4 notification failure recovery
+
+## Live recovery verified — December 19, 2026 UTC (Batch 4B); discovery fixed (Batch 4D)
+
+The Sprint 4 artifact is deployed and the operator recovery path was verified live against a
+deliberately constructed synthetic durable state (`UNLOCKED` / `notificationPublished=false`).
+Targeted recovery (`--capsule-id ... --execute --confirm RETRY_PUBLICATIONS`) returned
+`PUBLICATION_CONFIRMED`: the capsule stayed UNLOCKED (no state transition), `notificationPublished`
+became true, original `unlockedAt`/metadata were preserved, the consumer persisted exactly one
+notification `capsule-unlocked:{capsuleId}` for the recipient without the private message, and a
+repeat run returned `ALREADY_PUBLISHED` with no duplicate. This is recovery from a constructed
+recoverable state, **not** a genuine live service outage.
+
+**Discovery defect (fixed in Batch 4D, committed `fa3a7b4` in Batch 4E):** default report-only
+discovery (no `--start-after`) previously sent an empty DynamoDB `exclusiveStartKey` on its first
+page and failed live with `The provided starting key is invalid` — the same serialization issue
+already fixed in the recipient listing query. The fix applies the same first-page-omission pattern
+to the recovery discovery loop, with presence- and serialization-level regression tests. Batch 4E
+then showed positive default-scan detection of a fresh UNLOCKED/false fixture, targeted recovery
+to `PUBLICATION_CONFIRMED`, `ALREADY_PUBLISHED` idempotency, and cleaned up both synthetic fixtures.
+Full evidence: [Sprint 4 live verification](sprint-4-verification.md). Batch 4I then verified live
+DLQ retry-exhaustion: one synthetic malformed event was rejected three times by the consumer and
+redriven to the DLQ under `maxReceiveCount=3`, inspected, and cleaned up, with no notification or
+capsule side effects (a controlled synthetic rejection, not an AWS outage). The Batch 1 design,
+mocked-test coverage and plans below are retained. The deployed Lambda artifact is unchanged; the
+corrected operator JAR is not deployed and is not required to be (operator-only change).
+
+## Sprint 4 Batch 1: notification failure recovery (design and local tests)
 
 Story #6 covers duplicate prevention; Story #90 covers recovery from failed operations.
 Tasks #72–#78 are assessed separately below. This is local implementation and offline
@@ -105,16 +132,16 @@ consumer logs. Do not use the flag or approximate queue counts as the sole deliv
 
 ## Failure outcomes and protections
 
-| Failure window | State / action |
-|---|---|
-| Strong read unavailable | Explicit failure, never interpreted as missing or eligible |
-| Malformed record/time or non-UNLOCKED state | No send, transition or confirmation update |
-| SQS definite rejection | Original UNLOCKED/false remains recoverable; report dependency failure |
-| SQS timeout/ambiguous acceptance | Do not claim acceptance or blindly repeat; preserve identity and inspect before reviewed retry |
-| Send accepted, confirmation unresolved | Existing bounded strong reconciliation; false/unknown remains unconfirmed |
-| Concurrent confirmation already true | Existing exact-snapshot reconciliation can confirm true without resetting it |
-| Publication true at re-read | Skip send; never reset the flag or original unlockedAt |
-| Consumer failure after acceptance | Existing SQS partial batch failures preserve retries; producer recovery is not a consumer redrive tool |
+| Failure window                              | State / action                                                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Strong read unavailable                     | Explicit failure, never interpreted as missing or eligible                                             |
+| Malformed record/time or non-UNLOCKED state | No send, transition or confirmation update                                                             |
+| SQS definite rejection                      | Original UNLOCKED/false remains recoverable; report dependency failure                                 |
+| SQS timeout/ambiguous acceptance            | Do not claim acceptance or blindly repeat; preserve identity and inspect before reviewed retry         |
+| Send accepted, confirmation unresolved      | Existing bounded strong reconciliation; false/unknown remains unconfirmed                              |
+| Concurrent confirmation already true        | Existing exact-snapshot reconciliation can confirm true without resetting it                           |
+| Publication true at re-read                 | Skip send; never reset the flag or original unlockedAt                                                 |
+| Consumer failure after acceptance           | Existing SQS partial batch failures preserve retries; producer recovery is not a consumer redrive tool |
 
 Confirmation changes only `notificationPublished` to true against the original UNLOCKED
 snapshot, actual time and immutable metadata. No path sets a true flag false, changes the
@@ -230,16 +257,16 @@ mocked AWS responses, ambiguous send followed by retry and flag-only confirmatio
 OperatorCredentialsTest (synthetic exported credentials), NotificationFailureDiagnosticTest
 and additional publication logger-failure verification. No credentials are needed for tests.
 
-| Issue | Acceptance assessment |
-|---|---|
-| #6 / #72 | Existing satisfied duplicate-prevention criteria; Sprint 3 live duplicate evidence retained, no new duplicate implementation |
-| #75 | Existing satisfied repeated/concurrent unit tests plus retained live duplicate evidence |
-| #76 | Existing dependency-failure tests plus new recovery failure/integration coverage satisfy mocked scope |
-| #73 | Newly implemented durable detection and bounded operator retry; offline tests pass, live operator recovery pending |
-| #74 | Missing consumer diagnostics added; creation/storage/unlock/publication diagnostics reused; logger failures preserve outcomes |
-| #78 | Detection, retry, producer/consumer separation and bounded DLQ procedures documented here; operational validation pending |
-| #77 | Outstanding: live exhaustion, inspection and successful corrected/transient replay not executed |
-| #90 | Local recovery capability implemented/tested; overall live recovery/DLQ acceptance remains partial, do not mark complete |
+| Issue    | Acceptance assessment                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| #6 / #72 | Existing satisfied duplicate-prevention criteria; Sprint 3 live duplicate evidence retained, no new duplicate implementation  |
+| #75      | Existing satisfied repeated/concurrent unit tests plus retained live duplicate evidence                                       |
+| #76      | Existing dependency-failure tests plus new recovery failure/integration coverage satisfy mocked scope                         |
+| #73      | Newly implemented durable detection and bounded operator retry; offline tests pass, live operator recovery pending            |
+| #74      | Missing consumer diagnostics added; creation/storage/unlock/publication diagnostics reused; logger failures preserve outcomes |
+| #78      | Detection, retry, producer/consumer separation and bounded DLQ procedures documented here; operational validation pending     |
+| #77      | Outstanding: live exhaustion, inspection and successful corrected/transient replay not executed                               |
+| #90      | Local recovery capability implemented/tested; overall live recovery/DLQ acceptance remains partial, do not mark complete      |
 
 Teammate review: [Sprint 3 PR #95](https://github.com/adrian0427/EchoVault/pull/95) is merged.
 The owner reports Briggs reviewed authorization, privacy, conditional unlocks, deterministic
@@ -257,21 +284,20 @@ no logical ID, IAM policy, resource configuration, parameter, CIDR or API contra
 No tracked GitHub Actions workflows exist in the fetched main/current branch. Local tests
 are not attached PR checks. Current #79–#85 remain open and belong to the dedicated CI batch:
 
-| Task | Required CI evidence / current gap |
-|---|---|
-| #79 | PR-open/update workflow `.github/workflows/ci.yml`; absent |
-| #80 | Java/Maven build and JUnit, fail workflow on test errors; local only |
-| #81 | Node dependency install, Vitest and React production build; no workflow |
-| #82 | Backend JAR packaging verified in CI; only local packaging verified |
-| #83 | Upload downloadable backend JAR and frontend dist artifacts; absent |
-| #84 | Actual PR-triggered success and deliberate failing-test detection; absent |
-| #85 | README instructions for backend/frontend builds/tests and retrieving CI artifacts; CI retrieval still missing |
+| Task | Required CI evidence / current gap                                                                            |
+| ---- | ------------------------------------------------------------------------------------------------------------- |
+| #79  | PR-open/update workflow `.github/workflows/ci.yml`; absent                                                    |
+| #80  | Java/Maven build and JUnit, fail workflow on test errors; local only                                          |
+| #81  | Node dependency install, Vitest and React production build; no workflow                                       |
+| #82  | Backend JAR packaging verified in CI; only local packaging verified                                           |
+| #83  | Upload downloadable backend JAR and frontend dist artifacts; absent                                           |
+| #84  | Actual PR-triggered success and deliberate failing-test detection; absent                                     |
+| #85  | README instructions for backend/frontend builds/tests and retrieving CI artifacts; CI retrieval still missing |
 
 No workflow is implemented in this recovery batch. Eventual Sprint 4 PR description should
 reference #6/#90/#72–#78, acknowledge the PR #95 Description finding, link this verification,
 report local test totals and clearly retain #77/live recovery/CI limitations. Do not use a
 closing keyword for unfinished #90/#77 or claim formal approval/checks that do not exist.
-
 
 Suggested eventual PR title: `feat(recovery): add bounded notification publication recovery (#90)`.
 
