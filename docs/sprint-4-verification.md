@@ -327,10 +327,13 @@ and `NotificationRecoveryScanKeyTest.java`). Rebuilt from committed source:
   `71f38eeb02885487965315565688e18f119ad38c7c17a0cda80bd2a590f1f553`, base64
   `cfOO6wKIVIeWUxVWVojhjxGa04x8F6DNqAvSpZDx9VM=`.
 
-This base64 hash differs from the Batch 4D build (`vSkedVYlZF5X...`) despite identical source and
-identical size (18,450,396 bytes). The difference is non-reproducible JAR/Shade packaging metadata
-(embedded build timestamps and zip entry ordering), not a code difference; reproducible builds are
-not configured. Identical size and identical source commit support that no compiled logic changed.
+This base64 hash differs from the Batch 4D build (`vSkedVYlZF5X...`) despite the same source commit
+and the same size (18,450,396 bytes). The most likely explanation is non-reproducible JAR/Shade
+packaging metadata (embedded build timestamps and zip entry ordering); reproducible builds are not
+configured. The extracted archive contents of the two builds were **not** compared byte-for-byte, so
+this explanation is not conclusively verified here, and the identical size alone does not establish
+identical compiled content. Both builds come from the same committed source (`fa3a7b4`), whose 926
+tests pass. No reproducible-build configuration was introduced.
 
 **Artifact distinctions (must remain documented):**
 
@@ -414,7 +417,9 @@ unrelated records. A post-cleanup default discovery returned 0 candidates, confi
   remain.
 - **DLQ test (#77): NOT EXECUTED** — pending Briggs coordination + authorization; no message sent.
 - **Approved-network API/CORS/browser verification: NOT EXECUTED** — IP-restricted from this
-  workbench; needs an approved network. Not claimed. No browser verification is claimed.
+  workbench; needs an approved network. Not claimed. No browser verification is claimed. Because
+  both recovered fixtures were deleted in cleanup, this verification would require a new synthetic
+  fixture (separately authorized); the prior fixtures cannot be reused for it.
 - Private evidence (fixture IDs, stored items, command output, logs) is retained under
   `/tmp/echovault-s4-4bc/` with `umask 077`; it is not committed.
 - No genuine AWS outage occurred; all failure/recovery evidence is from constructed synthetic state
