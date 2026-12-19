@@ -159,67 +159,44 @@ both successful workflow results and original publication failures; they cannot 
 consumer partial batch failure. This intentionally supersedes the older logger-required
 handler tests; invalid input is still rejected before workflow initialization.
 
-## Consumer DLQ inspection and replay — plan only
+## Consumer DLQ inspection and replay
 
-Current template: standard SSE source queue, 120s visibility, four-day retention,
-maxReceiveCount three, redrive to the SSE DLQ with 14-day retention. Consumer timeout is
-20s, batch size one, and ReportBatchItemFailures is enabled. Invalid JSON/schema and storage
-failures both return the affected SQS message ID as a partial batch failure. Duplicates are
-acknowledged successfully. No semantics were changed merely to manufacture a DLQ test.
+### Live DLQ retry-exhaustion and inspection — VERIFIED (Batch 4I)
 
-A consumer DLQ cannot recover an event never accepted by SQS. Investigate true publication
-with missing notification through consumer retries/DLQ, rather than resetting the producer flag.
+The live controlled test verified consumer retry exhaustion, redrive to the configured dead-letter queue (DLQ), inspection, and cleanup.
 
-For a separately approved test batch coordinated with Briggs:
+- The source queue used a 120-second visibility timeout and `maxReceiveCount=3`.
+- Exactly one synthetic malformed event was published. It contained no valid capsule ID or real user content.
+- The strict consumer rejected the event three times with `INVALID_EVENT` and `RETRY_PENDING`, with three distinct Lambda request IDs.
+- SQS subsequently redrove the message to the DLQ.
+- The exact synthetic message was inspected and verified in the DLQ.
+- No capsule or notification was created.
+- Only the verified synthetic DLQ message was deleted. Both queues returned to their empty baseline.
 
-1. Confirm stack/resources, mapping Enabled and source/DLQ baseline. Agree on a quiet bounded
-   window; keep the consumer, IAM and tables unchanged. Secure local evidence with `umask 077`.
-2. Send exactly one tagged, deliberately invalid event (for example only schemaVersion and
-   a unique verificationMarker). Record its SQS MessageId. Strict parsing rejects it without
-   any notification write. Do not create a capsule or send a second copy on uncertain acceptance.
-3. Observe at most ten minutes, up to 40 read-only polls 15 seconds apart. Correlate its
-   consumer request/message IDs and partial failures, source redrive policy and DLQ routing.
-   Stop unverified on timeout; do not change visibility/IAM or disable the shared consumer.
-4. Inspect at most one DLQ message at a time into a private local file (never print raw bodies).
-   Record its original marker, receive count and receipt handle privately. If it is unrelated,
-   restore its visibility promptly and stop; do not delete, copy or redrive unrelated messages.
-5. Unchanged poison is not successful recovery. Preserve/quarantine the invalid test event.
-   For a corrected replay, separately approve one valid nine-field event reconstructed only
-   from a reviewed, strongly read UNLOCKED synthetic capsule and original event ID/times.
-   For a genuine transient failure with an already valid event, first verify the dependency
-   is healthy and review that exact event before a single resend to the source queue.
-6. Verify actual consumption and the strong deterministic notification key. If the key already
-   exists, verify its full original record/createdAt is unchanged: this proves idempotent replay,
-   not recovery of a previously missing notification. A valid failed event whose notification
-   was missing needs separate before/after evidence to claim restored delivery.
-7. Delete only the reviewed DLQ test message using its current receipt handle after confirmed
-   successful processing and explicit cleanup approval. Preserve evidence before deletion.
-   On uncertain send/consumption, stop and inspect; never blindly resend or purge the queue.
+This verifies the configured consumer retry and DLQ inspection path. It was a controlled synthetic rejection, **not a genuine AWS service outage**.
 
-Single-message command shapes, with reviewed values only (not executed):
+Full execution evidence and timestamps are documented in [Sprint 4 live verification](sprint-4-verification.md#batch-4i--live-dlq-retry-exhaustion-77--passed).
 
-```bash
-aws sqs receive-message --queue-url "$RECOVERY_DLQ_URL" \
-  --max-number-of-messages 1 --wait-time-seconds 1 --visibility-timeout 60 \
-  --message-system-attribute-names All --profile echovault --region us-east-2 \
-  > "$RECOVERY_PRIVATE_DLQ_FILE"
+### Recovery scope and remaining limitations
 
-# Only after private validation/correction and separate replay approval:
-aws sqs send-message --queue-url "$RECOVERY_QUEUE_URL" \
-  --message-body "file://$RECOVERY_REVIEWED_EVENT_FILE" \
-  --profile echovault --region us-east-2
+The live DLQ test did not perform corrected-event replay. No malformed event was resent, and no valid event was reconstructed and replayed from the DLQ.
 
-# Only after verified delivery and separately approved deletion of the selected test message:
-aws sqs delete-message --queue-url "$RECOVERY_DLQ_URL" \
-  --receipt-handle "$RECOVERY_SELECTED_RECEIPT_HANDLE" \
-  --profile echovault --region us-east-2
-```
+Producer-side recovery was separately verified using a deliberately constructed synthetic capsule already in `UNLOCKED` / `notificationPublished=false` state. Recovery confirmed publication and persisted one recipient notification; repeating recovery returned `ALREADY_PUBLISHED` without creating a duplicate.
 
-Do not bulk `start-message-move-task` on the shared DLQ: it cannot select only this test.
-Replay never mutates an existing capsule or uses private capsule message text. No actual
-retry exhaustion, DLQ receive, replay, service-failure injection or cleanup occurred here;
-#77 remains outstanding. For producer recovery, first use report-only discovery. If no genuine
-eligible synthetic failure exists, stop; do not reset true flags or alter live records to create one.
+These results demonstrate the operator recovery path and consumer DLQ behavior separately. They do not demonstrate recovery from a genuine live AWS publication outage.
+
+A consumer DLQ cannot recover an event that was never accepted by SQS. Investigate producer publication failures through the producer recovery procedure above; investigate valid events that fail after SQS acceptance through consumer retry and DLQ procedures.
+
+Do not blindly resend or bulk-redrive messages. Any future corrected-event replay requires separate authorization, validation of the exact event and capsule state, and verification of the deterministic notification record and its original metadata.
+
+### Operational protections
+
+- Do not change queue visibility, IAM, event-source mapping, or shared infrastructure merely to manufacture a failure.
+- Inspect only the specifically authorized synthetic message.
+- Never delete or redrive unrelated DLQ messages.
+- Preserve private evidence before cleanup; do not commit raw message bodies, receipt handles, credentials, or private capsule contents.
+- Never claim exactly-once SQS delivery. Consumer-side deterministic notification identity and conditional persistence prevent duplicate notification records.
+- Verify notification persistence independently; queue depth and producer publication confirmation alone do not prove successful consumption.
 
 ## Batch 1 verification, review traceability and acceptance
 
@@ -257,16 +234,16 @@ mocked AWS responses, ambiguous send followed by retry and flag-only confirmatio
 OperatorCredentialsTest (synthetic exported credentials), NotificationFailureDiagnosticTest
 and additional publication logger-failure verification. No credentials are needed for tests.
 
-| Issue    | Acceptance assessment                                                                                                         |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| #6 / #72 | Existing satisfied duplicate-prevention criteria; Sprint 3 live duplicate evidence retained, no new duplicate implementation  |
-| #75      | Existing satisfied repeated/concurrent unit tests plus retained live duplicate evidence                                       |
-| #76      | Existing dependency-failure tests plus new recovery failure/integration coverage satisfy mocked scope                         |
-| #73      | Newly implemented durable detection and bounded operator retry; offline tests pass, live operator recovery pending            |
-| #74      | Missing consumer diagnostics added; creation/storage/unlock/publication diagnostics reused; logger failures preserve outcomes |
-| #78      | Detection, retry, producer/consumer separation and bounded DLQ procedures documented here; operational validation pending     |
-| #77      | Outstanding: live exhaustion, inspection and successful corrected/transient replay not executed                               |
-| #90      | Local recovery capability implemented/tested; overall live recovery/DLQ acceptance remains partial, do not mark complete      |
+| Issue    | Acceptance assessment |
+| -------- | --------------------- |
+| #6 / #72 | Existing duplicate-prevention criteria satisfied; Sprint 3 live duplicate evidence retained. |
+| #75      | Repeated and concurrent duplicate-prevention coverage satisfied by existing unit tests and retained live evidence. |
+| #76      | Dependency-failure handling covered by unit and recovery integration tests. |
+| #73      | Durable failure detection and bounded operator recovery implemented; synthetic recoverable-state recovery verified in Sprint 4. |
+| #74      | Consumer diagnostics implemented; malformed-event rejection and retry diagnostics verified during Batch 4I. |
+| #78      | Producer/consumer recovery separation and bounded DLQ procedures documented; retry exhaustion and DLQ inspection verified in Batch 4I. |
+| #77      | Live consumer retry exhaustion and DLQ inspection verified in Batch 4I. Corrected-event replay was not tested. |
+| #90      | Recovery implementation and synthetic producer recovery verified; live consumer retry/DLQ behavior verified. Genuine AWS publication outage and corrected-event replay remain untested, so full recovery acceptance is not claimed. |
 
 Teammate review: [Sprint 3 PR #95](https://github.com/adrian0427/EchoVault/pull/95) is merged.
 The owner reports Briggs reviewed authorization, privacy, conditional unlocks, deterministic
@@ -281,36 +258,12 @@ The top-level SAM Description now describes recipient-authorized API access, Eve
 unlocking, DynamoDB persistence and SQS notifications. This corrects Briggs’s review finding;
 no logical ID, IAM policy, resource configuration, parameter, CIDR or API contract changed.
 
-No tracked GitHub Actions workflows exist in the fetched main/current branch. Local tests
-are not attached PR checks. Current #79–#85 remain open and belong to the dedicated CI batch:
+## CI follow-up — completed in later Sprint 4 work
 
-| Task | Required CI evidence / current gap                                                                            |
-| ---- | ------------------------------------------------------------------------------------------------------------- |
-| #79  | PR-open/update workflow `.github/workflows/ci.yml`; absent                                                    |
-| #80  | Java/Maven build and JUnit, fail workflow on test errors; local only                                          |
-| #81  | Node dependency install, Vitest and React production build; no workflow                                       |
-| #82  | Backend JAR packaging verified in CI; only local packaging verified                                           |
-| #83  | Upload downloadable backend JAR and frontend dist artifacts; absent                                           |
-| #84  | Actual PR-triggered success and deliberate failing-test detection; absent                                     |
-| #85  | README instructions for backend/frontend builds/tests and retrieving CI artifacts; CI retrieval still missing |
+The CI tasks originally deferred during Batch 1 were addressed in the subsequent Sprint 4 CI work. The repository now includes `.github/workflows/ci.yml`, with separate backend and frontend verification jobs.
 
-No workflow is implemented in this recovery batch. Eventual Sprint 4 PR description should
-reference #6/#90/#72–#78, acknowledge the PR #95 Description finding, link this verification,
-report local test totals and clearly retain #77/live recovery/CI limitations. Do not use a
-closing keyword for unfinished #90/#77 or claim formal approval/checks that do not exist.
+The workflow runs backend Maven verification and packaging, frontend dependency installation, tests, lint and production build. Successful jobs upload their respective build artifacts. PR-triggered CI success and failure detection were verified.
 
-Suggested eventual PR title: `feat(recovery): add bounded notification publication recovery (#90)`.
+See the [CI verification procedure](ci-verification.md) for workflow behavior, artifact retrieval and verification details, and [Sprint 4 live verification](sprint-4-verification.md) for the final project test results.
 
-Suggested PR summary (expand with subsequent approved batches before opening):
-
-> Sprint 4 Batch 1, refs #6/#90/#72–#78. Add report-only bounded discovery and explicitly
-> confirmed UNLOCKED-only publication retry, reusing deterministic events and conditional
-> confirmation/deduplication. Add sanitized consumer diagnostics and best-effort unlock
-> logging. Correct the top-level SAM Description following Briggs’s reported review of
-> [Sprint 3 PR #95](https://github.com/adrian0427/EchoVault/pull/95). No resource/IAM/network
-> configuration changes. Baseline 872 and final 919 backend tests passed; SAM lint and
-> packaging checks passed. Live producer recovery and DLQ exhaustion/replay remain unverified;
-> #90/#77 are not complete. CI tasks #79–#85 are deferred, and local tests are not PR checks.
-> Please review and formally approve the final scope; reported positive feedback and merged
-> PR #95 do not establish a formal GitHub approval. See this recovery guide for procedures,
-> acceptance mapping and limits. No new live AWS evidence is claimed.
+The Batch 1 PR title and summary below were preliminary planning material and are superseded by the merged Sprint 4 implementation and later verification. They are not current PR instructions.
